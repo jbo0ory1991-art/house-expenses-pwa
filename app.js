@@ -132,35 +132,37 @@ function rebuildExpenses() {
   expenses = applyOps(serverExpenses, myOps());
 }
 
+function wifiIcon(off) {
+  return `<svg class="wifi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M2.5 9.2a15 15 0 0 1 19 0"/><path d="M5.6 12.7a10.4 10.4 0 0 1 12.8 0"/><path d="M8.7 16.1a6 6 0 0 1 6.6 0"/><circle cx="12" cy="19.3" r="1.35" fill="currentColor" stroke="none"/>${off ? '<line class="wifi-slash" x1="3.2" y1="20.8" x2="20.8" y2="3.2"/>' : ''}</svg>`;
+}
+
 function renderSyncBar() {
   const bar = $('#sync-bar');
   if (!bar || !user) return;
   const pending = pendingCount();
   let cls = 'ok';
   let text;
+  let off = false;
   if (connectivity === 'checking') {
     cls = 'wait';
-    text = pending
-      ? `جارٍ التحقق من الاتصال الحقيقي · ${pending} عملية بانتظار المزامنة`
-      : 'جارٍ التحقق من الاتصال الحقيقي';
+    text = 'جارٍ التحقق';
   } else if (!isOnline()) {
     cls = 'off';
-    text = pending
-      ? `غير متصل فعلياً · ${pending} عملية بانتظار المزامنة، ستُرسل تلقائياً عند عودة الإنترنت`
-      : 'غير متصل فعلياً · تظهر بياناتك المحفوظة على الجهاز';
+    off = true;
+    text = 'غير متصل';
   } else if (syncing) {
     cls = 'busy';
-    text = pending ? `جارٍ المزامنة · بقي ${pending} عملية` : 'جارٍ المزامنة';
-  } else if (pending) {
+    text = 'جارٍ المزامنة';
+  } else if (pending && syncError) {
     cls = 'wait';
-    text = syncError
-      ? `تعذرت المزامنة · ${pending} عملية منتظرة`
-      : `${pending} عملية بانتظار المزامنة`;
+    text = 'تعذرت المزامنة';
   } else {
-    text = 'متصل · كل شيء مزامن ومثبت في قاعدة البيانات';
+    text = 'متصل الآن';
   }
   bar.className = `sync-bar ${cls}`;
-  bar.innerHTML = `<span class="sync-dot" aria-hidden="true"></span><span class="sync-text">${esc(text)}</span>${
+  bar.innerHTML = `<span class="sync-capsule">${wifiIcon(off)}<span class="sync-text">${esc(text)}</span></span>${
+    pending ? `<span class="sync-pending">${pending} بانتظار المزامنة</span>` : ''
+  }${
     pending && !syncing
       ? '<button type="button" class="sync-btn" id="sync-now">مزامنة الآن</button>'
       : ''

@@ -166,11 +166,16 @@ body.home-fixed .wrap{height:100dvh;padding:10px 12px calc(84px + env(safe-area-
 }
 
 /* مؤشر الاتصال والمزامنة والعمليات المعلقة */
-.sync-bar{display:flex;align-items:center;gap:7px;background:var(--card);border:1px solid var(--border);border-radius:99px;padding:6px 12px;margin:2px 0 8px;font-size:12.5px;font-weight:600;color:var(--muted)}
-.sync-bar .sync-dot{width:9px;height:9px;flex:none;border-radius:50%;background:#4d7c0f}
-.sync-bar.off .sync-dot{background:#b91c1c}
-.sync-bar.wait .sync-dot,.sync-bar.busy .sync-dot{background:#d97706}
-.sync-bar .sync-text{flex:1;min-width:0}
+.sync-bar{display:flex;align-items:center;gap:7px;margin:2px 0 8px;font-size:12.5px;font-weight:700}
+.sync-capsule{display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:4px 12px 4px 14px;border:1px solid #b9d69a;background:#eef6e3;color:#3f6212;box-shadow:0 1px 3px rgba(90,70,40,.08)}
+.sync-capsule .wifi-icon{width:17px;height:17px;flex:none;color:#4d7c0f}
+.sync-bar.off .sync-capsule{border-color:#ddd5c8;background:#f1ede6;color:#8a8378;box-shadow:none}
+.sync-bar.off .wifi-icon{color:#a39a8c}
+.sync-bar.wait .sync-capsule{border-color:#e3d9c8;background:#faf5ec;color:#8a7a5f}
+.sync-bar.wait .wifi-icon{color:#b3a284;animation:wifi-pulse 1.2s ease-in-out infinite}
+.sync-bar.busy .wifi-icon{animation:wifi-pulse 1s ease-in-out infinite}
+@keyframes wifi-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.sync-pending{flex:none;background:#fef3c7;border:1px solid #f0d48a;color:#92400e;border-radius:99px;padding:3px 10px;font-size:11.5px;font-weight:700}
 .sync-bar .sync-btn{flex:none;border:1px solid var(--accent);color:var(--accent-dark);background:transparent;border-radius:99px;padding:3px 12px;font-size:12.5px;font-weight:700}
 .pending-badge{display:inline-block;vertical-align:middle;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:99px;padding:1px 8px;font-size:11px;font-weight:700;margin-inline-start:4px}
 .home-view .sync-bar{flex:none;margin-bottom:6px}
