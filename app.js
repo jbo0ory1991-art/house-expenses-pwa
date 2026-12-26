@@ -58,6 +58,7 @@ let formType = 'materials';
 let editType = 'materials';
 let filterType = 'all';
 let searchText = '';
+let modalState = null; // {kind:'details', id, mode:'view'|'edit'} لتحديث التفاصيل عند المزامنة
 
 const $ = (sel) => document.querySelector(sel);
 const fmt = (n) => new Intl.NumberFormat('en-US').format(Math.round(Number(n) || 0));
@@ -440,6 +441,13 @@ function render() {
   if (isHome) renderHome();
   else renderSection(view.section);
   renderBottomNav();
+  // إن كانت نافذة التفاصيل مفتوحة بوضع العرض حدّثها بالقيم الأحدث
+  // (مثل زوال علامة الانتظار بعد المزامنة) دون لمس وضع التعديل.
+  if (modalState?.kind === 'details' && modalState.mode === 'view') {
+    const fresh = expenses.find((e) => e.id === modalState.id);
+    if (fresh) openDetails(fresh);
+    else closeModal();
+  }
 }
 
 function renderBottomNav() {
@@ -609,7 +617,7 @@ function openAddModal(section) {
 }
 
 function expenseHtml(e) {
-  return `<article class="expense type-${esc(e.type)}">
+  return `<article class="expense type-${esc(e.type)}" role="button" tabindex="0" data-open="${e.id}" aria-label="تفاصيل مصروف ${esc(e.description)}">
     <span class="exp-icon">${ICONS[e.type] || ''}</span>
     <div class="exp-main">
       <div class="desc-row">
@@ -618,14 +626,6 @@ function expenseHtml(e) {
         ${e._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
       </div>
       <div class="meta">${esc(e.expense_date)}${e.note ? ' · ' + esc(e.note) : ''}${e.invoice_path ? ' · توجد فاتورة' : ''}</div>
-      <div class="ops">
-        <button type="button" class="op-edit" data-edit="${e.id}">تعديل</button>
-        <button type="button" class="op-del" data-delete="${e.id}">حذف</button>
-        ${e.invoice_path ? `<button type="button" data-view-invoice="${e.id}">عرض الفاتورة</button>
-        <button type="button" data-download-invoice="${e.id}">تنزيل الفاتورة</button>
-        <button type="button" data-delete-invoice="${e.id}">حذف الفاتورة</button>`
-        : `<button type="button" data-attach-invoice="${e.id}">إرفاق فاتورة</button>`}
-      </div>
     </div>
     <div class="amt">${fmt(e.amount)}<small>دينار</small></div>
   </article>`;
@@ -633,12 +633,62 @@ function expenseHtml(e) {
 
 function bindExpenseButtons() {
   const byId = (id) => expenses.find((e) => e.id === id);
-  document.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => openEdit(byId(b.dataset.edit))));
-  document.querySelectorAll('[data-delete]').forEach((b) => b.addEventListener('click', () => confirmDelete(byId(b.dataset.delete))));
-  document.querySelectorAll('[data-view-invoice]').forEach((b) => b.addEventListener('click', () => openInvoice(byId(b.dataset.viewInvoice), false)));
-  document.querySelectorAll('[data-download-invoice]').forEach((b) => b.addEventListener('click', () => openInvoice(byId(b.dataset.downloadInvoice), true)));
-  document.querySelectorAll('[data-delete-invoice]').forEach((b) => b.addEventListener('click', () => confirmDeleteInvoice(byId(b.dataset.deleteInvoice))));
-  document.querySelectorAll('[data-attach-invoice]').forEach((b) => b.addEventListener('click', () => attachInvoice(byId(b.dataset.attachInvoice))));
+  document.querySelectorAll('[data-open]').forEach((card) => {
+    card.addEventListener('click', () => openDetails(byId(card.dataset.open)));
+    card.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openDetails(byId(card.dataset.open)); }
+    });
+  });
+}
+
+// نافذة تفاصيل المصروف: وضع عرض جامد لا يُعدَّل، وأزراره في الأسفل،
+// وزر التعديل يحوّل النافذة نفسها إلى وضع تحرير يظهر فيه زر الحفظ.
+function openDetails(e) {
+  if (!e) return;
+  modalState = { kind: 'details', id: e.id, mode: 'view' };
+  const row = (label, value) => `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${value}</span></div>`;
+  openModal(`
+    <div class="detail-head">
+      <span class="exp-icon">${ICONS[e.type] || ''}</span>
+      <div class="detail-titles">
+        <h2>تفاصيل المصروف</h2>
+        <div class="detail-sub"><span class="type-chip">${typeName(e.type)}</span><span>${esc(e.expense_date)}</span>${e._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}</div>
+      </div>
+      <button type="button" class="detail-close" id="dt-close" aria-label="إغلاق">×</button>
+    </div>
+    <div class="detail-amount">
+      <span class="detail-amount-label">المبلغ الإجمالي</span>
+      <span class="detail-amount-value">${fmt(e.amount)} <small>دينار</small></span>
+    </div>
+    <div class="detail-rows">
+      ${row('الوصف', esc(e.description))}
+      ${row('النوع', typeName(e.type))}
+      ${row('القسم', sectionName(e.section))}
+      ${row('التاريخ', esc(e.expense_date))}
+      ${row('الملاحظة', e.note ? esc(e.note) : '—')}
+      ${row('الفاتورة', e.invoice_path ? (e._pendingFile ? 'مرفقة على الجهاز بانتظار الرفع' : 'مرفقة') : 'لا توجد فاتورة')}
+      ${row('المزامنة', e._pending ? 'بانتظار المزامنة' : 'مثبت في قاعدة البيانات')}
+    </div>
+    <div class="detail-actions">
+      <button type="button" class="primary" id="dt-edit">تعديل</button>
+      <button type="button" class="detail-delete" id="dt-delete">حذف</button>
+      ${e.invoice_path ? `<button type="button" id="dt-view-invoice">عرض الفاتورة</button>
+      <button type="button" id="dt-download-invoice">تنزيل الفاتورة</button>
+      <button type="button" id="dt-replace-invoice">استبدال الفاتورة</button>
+      <button type="button" id="dt-delete-invoice">حذف الفاتورة</button>`
+      : '<button type="button" id="dt-attach-invoice">إرفاق فاتورة</button>'}
+      <button type="button" id="dt-cancel">إلغاء</button>
+    </div>`, true);
+  const fresh = () => expenses.find((x) => x.id === e.id) || e;
+  $('#dt-close').addEventListener('click', closeModal);
+  $('#dt-cancel').addEventListener('click', closeModal);
+  $('#dt-edit').addEventListener('click', () => openEdit(fresh()));
+  $('#dt-delete').addEventListener('click', () => confirmDelete(fresh()));
+  $('#dt-attach-invoice')?.addEventListener('click', () => attachInvoice(fresh()));
+  $('#dt-replace-invoice')?.addEventListener('click', () => attachInvoice(fresh()));
+  $('#dt-view-invoice')?.addEventListener('click', () => openInvoice(fresh(), false));
+  $('#dt-download-invoice')?.addEventListener('click', () => openInvoice(fresh(), true));
+  $('#dt-delete-invoice')?.addEventListener('click', () => confirmDeleteInvoice(fresh()));
 }
 
 function attachInvoice(e) {
@@ -691,16 +741,18 @@ async function addExpense(section) {
   }
 }
 
-function openModal(html) {
+function openModal(html, keepState = false) {
+  if (!keepState) modalState = null;
   $('#modal-root').innerHTML = `<div class="modal-back" id="modal-back"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
   $('#modal-back').addEventListener('click', (e) => { if (e.target.id === 'modal-back') closeModal(); });
   $('#modal-back').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+function closeModal() { modalState = null; $('#modal-root').innerHTML = ''; }
 
 function openEdit(e) {
   if (!e) return;
   editType = e.type;
+  modalState = { kind: 'details', id: e.id, mode: 'edit' };
   openModal(`
     <h2>تعديل المصروف</h2>
     <form id="edit-form">
@@ -718,37 +770,43 @@ function openEdit(e) {
       <label>${e.invoice_path ? 'استبدال الفاتورة' : 'إرفاق فاتورة'}
         <input id="e-invoice" type="file" accept="image/*,application/pdf">
       </label>
+      <p class="error" id="edit-error" role="alert"></p>
       <div class="actions">
         <button type="button" id="e-cancel">إلغاء</button>
         <button class="primary" type="submit" id="e-save">حفظ</button>
       </div>
-    </form>`);
+    </form>`, true);
   document.querySelectorAll('[data-edit-type]').forEach((b) =>
     b.addEventListener('click', () => { editType = b.dataset.editType; document.querySelectorAll('[data-edit-type]').forEach((x) => x.classList.toggle('active', x === b)); }));
   document.querySelectorAll('[data-edit-quick]').forEach((b) =>
     b.addEventListener('click', () => { const input = $('#e-amount'); input.value = (Number(input.value) || 0) + Number(b.dataset.editQuick); }));
-  $('#e-cancel').addEventListener('click', closeModal);
+  $('#e-cancel').addEventListener('click', () => openDetails(expenses.find((x) => x.id === e.id) || e));
   $('#edit-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const save = $('#e-save');
     save.disabled = true;
     try {
+      const amount = Number($('#e-amount').value);
+      const description = $('#e-desc').value.trim();
+      if (!(amount > 0) || !description) throw new Error('أدخل مبلغاً ووصفاً صحيحين');
       const file = $('#e-invoice').files[0] || null;
       const meta = invoiceMeta(file);
       const oldInvoicePath = file && e.invoice_path && e.invoice_path !== 'pending' ? e.invoice_path : null;
       await enqueue(newOp('update', e.id, {
         section: $('#e-section').value,
         type: editType,
-        amount: Number($('#e-amount').value),
-        description: $('#e-desc').value.trim(),
+        amount,
+        description,
         expense_date: $('#e-date').value,
         note: $('#e-note').value.trim(),
       }, { ...meta, oldInvoicePath }), file);
-      closeModal();
+      openDetails(expenses.find((x) => x.id === e.id) || e);
       setStatus(isOnline()
         ? 'تم حفظ التعديل وجارٍ مزامنته'
         : 'حُفظ التعديل على الجهاز وسيُزامن عند عودة الإنترنت');
     } catch (err) {
+      const errEl = $('#edit-error');
+      if (errEl) errEl.textContent = 'تعذر الحفظ: ' + err.message;
       setStatus('تعذر الحفظ: ' + err.message, true);
       save.disabled = false;
     }
@@ -766,7 +824,7 @@ function confirmDelete(e) {
       <button type="button" id="d-cancel">إلغاء</button>
       <button class="danger" type="button" id="d-confirm">إي، احذف نهائياً</button>
     </div>`);
-  $('#d-cancel').addEventListener('click', closeModal);
+  $('#d-cancel').addEventListener('click', () => openDetails(expenses.find((x) => x.id === e.id) || e));
   $('#d-confirm').addEventListener('click', async () => {
     try {
       const oldInvoicePath = e.invoice_path && e.invoice_path !== 'pending' ? e.invoice_path : null;
@@ -788,12 +846,12 @@ function confirmDeleteInvoice(e) {
       <button type="button" id="di-cancel">إلغاء</button>
       <button class="danger" type="button" id="di-confirm">إي، احذف الفاتورة</button>
     </div>`);
-  $('#di-cancel').addEventListener('click', closeModal);
+  $('#di-cancel').addEventListener('click', () => openDetails(expenses.find((x) => x.id === e.id) || e));
   $('#di-confirm').addEventListener('click', async () => {
     try {
       const oldInvoicePath = e.invoice_path !== 'pending' ? e.invoice_path : null;
       await enqueue(newOp('update', e.id, { invoice_path: null }, { invoiceDelete: true, oldInvoicePath }));
-      closeModal();
+      openDetails(expenses.find((x) => x.id === e.id) || e);
       setStatus(isOnline()
         ? 'تم حذف الفاتورة وجارٍ مزامنة الحذف'
         : 'حُذفت الفاتورة على الجهاز وسيُزامن الحذف عند عودة الإنترنت');
