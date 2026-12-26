@@ -1,4 +1,4 @@
-const CACHE = 'house-expenses-v8';
+const CACHE = 'house-expenses-v9';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './offline.js', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

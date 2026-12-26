@@ -190,6 +190,18 @@ export async function setMeta(key, value) {
   }
 }
 
+// فاصل إعادة التحقق الفعلي: قصير جداً عند الانقطاع أو وجود عمليات منتظرة حتى
+// يبدو التحول لحظياً، وقصير أيضاً عند الاتصال حتى يُكتشف الانقطاع بسرعة.
+// مهم لأن تفعيل بيانات الشريحة يجعل الهاتف يقول «متصل» دائماً، فلا يطلق حدث
+// عودة اتصال عند تشغيل الواي فاي، ويبقى التحقق الدوري هو طريق الاكتشاف الوحيد.
+export function connectivityPollInterval({ connectivity, pending }) {
+  return connectivity !== 'online' || pending ? 2000 : 4000;
+}
+
+export function shouldProbeNow({ now, lastCheckAt, connectivity, pending }) {
+  return now - lastCheckAt >= connectivityPollInterval({ connectivity, pending });
+}
+
 // كشف اتصال حقيقي: حالة الهاتف إشارة أولية فقط، ولا يُعد متصلاً إلا إذا وصل رد فعلي من الخادم.
 export async function probeConnectivity({ browserOnline, fetchImpl, url, headers = {}, timeoutMs = 4000 }) {
   if (!browserOnline) return false;

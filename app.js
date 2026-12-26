@@ -2,7 +2,7 @@ import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 import {
   applyOps, coalesce, loadQueue, saveQueue,
   putFile, getFile, deleteFile, getMeta, setMeta,
-  probeConnectivity, isNetworkFailure,
+  probeConnectivity, isNetworkFailure, shouldProbeNow,
 } from './offline.js';
 
 // مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
@@ -49,6 +49,7 @@ let retryDelay = 5000;
 // حالة الاتصال الحقيقي فقط: checking حتى يصل رد فعلي من الخادم، ولا تُبنى على الهاتف وحده.
 let connectivity = 'checking';
 let connectivityProbe = null;
+let probeAgainAfterCurrent = false;
 let lastConnectivityCheckAt = 0;
 let view = { name: 'home' };
 let formType = 'materials';
@@ -93,20 +94,26 @@ async function verifyConnectivity({ force = false, syncAfter = true } = {}) {
     setConnectivity('offline');
     return false;
   }
-  if (connectivityProbe) return connectivityProbe;
-  if (!force && connectivity === 'online' && Date.now() - lastConnectivityCheckAt < 10000) {
+  if (connectivityProbe) {
+    // حدث جديد أثناء تحقق جارٍ بدأ قبل عودة الواي فاي: لا نكتفي بنتيجته القديمة،
+    // بل نعيد التحقق فور انتهائه حتى لا يبقى «غير متصل» مثبتاً.
+    if (force) probeAgainAfterCurrent = true;
+    return connectivityProbe;
+  }
+  if (!force && connectivity === 'online' && Date.now() - lastConnectivityCheckAt < 3500) {
     return true;
   }
   if (connectivity !== 'online') setConnectivity('checking');
+  // الفاصل يُحسب من بدء التحقق لا من انتهائه، حتى لا يضيف زمن الطلب تأخراً فوق الفاصل.
+  lastConnectivityCheckAt = Date.now();
   connectivityProbe = (async () => {
     const reachable = await probeConnectivity({
       browserOnline: browserSaysOnline(),
       fetchImpl: (...args) => fetch(...args),
       url: `${SUPABASE_URL}/auth/v1/health?probe=${Date.now()}`,
       headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
-      timeoutMs: 4000,
+      timeoutMs: 2500,
     });
-    lastConnectivityCheckAt = Date.now();
     const changed = setConnectivity(reachable ? 'online' : 'offline');
     if (reachable && syncAfter && user && (changed || pendingCount())) {
       retryDelay = 5000;
@@ -118,6 +125,10 @@ async function verifyConnectivity({ force = false, syncAfter = true } = {}) {
     return await connectivityProbe;
   } finally {
     connectivityProbe = null;
+    if (probeAgainAfterCurrent) {
+      probeAgainAfterCurrent = false;
+      verifyConnectivity({ force: true });
+    }
   }
 }
 
@@ -331,22 +342,34 @@ async function syncQueue(manual = false, { skipProbe = false } = {}) {
   }
 }
 
-// أحداث الهاتف إشارة لبدء التحقق فقط، وليست إثباتاً للاتصال.
-window.addEventListener('online', () => {
+// أحداث الهاتف إشارة لبدء التحقق الفوري فقط، وليست إثباتاً للاتصال.
+function verifyNow() {
   retryDelay = 5000;
-  setConnectivity('checking');
+  if (connectivity !== 'online') setConnectivity('checking');
   verifyConnectivity({ force: true });
-});
+}
+window.addEventListener('online', verifyNow);
 window.addEventListener('offline', () => setConnectivity('offline'));
+window.addEventListener('focus', verifyNow);
+window.addEventListener('pageshow', verifyNow);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') verifyConnectivity({ force: true });
+  if (document.visibilityState === 'visible') verifyNow();
 });
-// إعادة تحقق دورية خفيفة: أسرع عند الانتظار أو الانقطاع، وأبطأ عند اتصال مستقر بلا عمليات.
+// تغير شبكة الهاتف نفسه (واي فاي/شريحة) يطلق تحققاً فورياً إن دعمته المتصفحات.
+navigator.connection?.addEventListener?.('change', verifyNow);
+// إعادة تحقق دورية لحظية الإحساس: كل ثانيتين عند الانقطاع أو الانتظار، وكل
+// أربع ثوانٍ عند اتصال مستقر، بطلب صغير واحد إلى الخادم والتطبيق ظاهر فقط.
+// هذا هو الطريق الأساسي لاكتشاف عودة الواي فاي عندما تبقى بيانات الشريحة
+// مفعلة فلا يطلق الهاتف أي حدث عودة اتصال.
 setInterval(() => {
   if (document.visibilityState !== 'visible' || !user) return;
-  const interval = pendingCount() || connectivity !== 'online' ? 15000 : 60000;
-  if (Date.now() - lastConnectivityCheckAt >= interval) verifyConnectivity();
-}, 5000);
+  if (shouldProbeNow({
+    now: Date.now(),
+    lastCheckAt: lastConnectivityCheckAt,
+    connectivity,
+    pending: pendingCount(),
+  })) verifyConnectivity();
+}, 1000);
 
 function totalsHtml(t) {
   return `<div class="totals">
