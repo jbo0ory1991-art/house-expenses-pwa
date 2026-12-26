@@ -238,3 +238,14 @@ body.home-fixed .wrap{height:100dvh;padding:10px 12px calc(84px + env(safe-area-
 .lock-item-badge{margin-inline-start:auto;background:#f1ede6;border:1px solid #ddd5c8;color:#8a8378;border-radius:99px;padding:0 8px;font-size:11px;font-weight:700}
 .locked-badge{display:inline-flex;align-items:center;gap:4px;vertical-align:middle;background:#f1ede6;border:1px solid #ddd5c8;color:#8a8378;border-radius:99px;padding:1px 9px;font-size:11px;font-weight:700;margin-inline-start:7px}
 .locked-badge svg{width:12px;height:12px}
+
+/* تنبيه الاشتباه بخطأ النوع: طبقة فوق نافذة التسجيل */
+.warn-back{position:fixed;inset:0;background:rgba(45,33,23,.55);display:flex;align-items:center;justify-content:center;padding:14px;z-index:80}
+.warn-modal{background:#fff8ea;border:2px solid #e3b23c;border-radius:16px;padding:16px;width:100%;max-width:440px;max-height:92vh;overflow:auto;box-shadow:0 12px 34px rgba(45,33,23,.35)}
+.warn-head{display:flex;gap:11px;align-items:flex-start}
+.warn-head .exp-icon{width:42px;height:42px;border-radius:11px;background:#f7e3ae;color:#8a5a00}
+.warn-head .exp-icon svg{width:22px;height:22px}
+.warn-head h2{margin:0 0 4px;color:#8a5a00}
+.warn-head p{margin:0;line-height:1.7}
+.warn-actions{display:grid;gap:8px;margin-top:13px}
+.warn-actions button{padding:11px 8px;font-weight:700;font-size:15px}

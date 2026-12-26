@@ -5,6 +5,7 @@ import {
   probeConnectivity, isNetworkFailure, shouldProbeNow,
 } from './offline.js';
 import { parseIraqiAmount } from './voice.js';
+import { suggestType } from './typecheck.js';
 
 // مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
@@ -1004,7 +1005,42 @@ function attachInvoice(e) {
   input.click();
 }
 
-async function addExpense(section) {
+
+// تنبيه الاشتباه بخطأ النوع فقط: لا يظهر في الحالات الطبيعية أو الغامضة،
+// ويُعرض فوق نافذة التسجيل نفسها حتى تبقى البيانات والفاتورة كما هي.
+function showTypeWarning({ amount, description, note, section, chosen, suggested, onSwitch, onKeep }) {
+  document.querySelector('.warn-back')?.remove();
+  const back = document.createElement('div');
+  back.className = 'warn-back';
+  back.innerHTML = `<div class="warn-modal" role="alertdialog" aria-modal="true" aria-label="تنبيه اشتباه بخطأ النوع">
+    <div class="warn-head"><span class="exp-icon">${ICONS[chosen] || ''}</span>
+      <div><h2>انتبه يا هشام</h2>
+      <p>الوصف يشبه <b>${typeName(suggested)}</b> وأنت مختار <b>${typeName(chosen)}</b>، هل هذا مقصود؟</p></div>
+    </div>
+    <div class="detail-rows">
+      <div class="detail-row"><span class="detail-label">الوصف</span><span class="detail-value">${esc(description)}</span></div>
+      ${note ? `<div class="detail-row"><span class="detail-label">الملاحظة</span><span class="detail-value">${esc(note)}</span></div>` : ''}
+      <div class="detail-row"><span class="detail-label">المبلغ</span><span class="detail-value">${fmt(amount)} دينار</span></div>
+      <div class="detail-row"><span class="detail-label">القسم</span><span class="detail-value">${sectionName(section)}</span></div>
+      <div class="detail-row"><span class="detail-label">النوع المختار</span><span class="detail-value">${typeName(chosen)}</span></div>
+    </div>
+    <div class="warn-actions">
+      <button type="button" class="primary" id="warn-switch">بدّل إلى ${typeName(suggested)} واحفظ</button>
+      <button type="button" id="warn-keep">احفظ كما هو على ${typeName(chosen)}</button>
+      <button type="button" id="warn-back-btn">رجوع للتعديل</button>
+    </div>
+  </div>`;
+  document.body.appendChild(back);
+  const close = () => back.remove();
+  back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  back.querySelector('#warn-back-btn').addEventListener('click', close);
+  back.querySelector('#warn-switch').addEventListener('click', () => { close(); onSwitch(); });
+  back.querySelector('#warn-keep').addEventListener('click', () => { close(); onKeep(); });
+  back.querySelector('#warn-switch').focus();
+}
+
+async function addExpense(section, typeOverride = null, skipTypeCheck = false) {
   const btn = $('#add-btn');
   btn.disabled = true;
   try {
@@ -1013,7 +1049,7 @@ async function addExpense(section) {
       id,
       user_id: user.id,
       section,
-      type: formType,
+      type: typeOverride || formType,
       amount: parseAmountInput($('#f-amount').value),
       description: $('#f-desc').value.trim(),
       expense_date: $('#f-date').value,
@@ -1022,6 +1058,19 @@ async function addExpense(section) {
       created_at: new Date().toISOString(),
     };
     if (!(payload.amount > 0) || !payload.description) throw new Error('أدخل مبلغاً ووصفاً صحيحين');
+    if (!skipTypeCheck) {
+      const suspect = suggestType(payload.description, payload.note, payload.type);
+      if (suspect) {
+        btn.disabled = false;
+        showTypeWarning({
+          amount: payload.amount, description: payload.description, note: payload.note,
+          section, chosen: payload.type, suggested: suspect.suggested,
+          onSwitch: () => addExpense(section, suspect.suggested, true),
+          onKeep: () => addExpense(section, payload.type, true),
+        });
+        return;
+      }
+    }
     const file = $('#f-invoice').files[0] || null;
     const meta = invoiceMeta(file);
     await enqueue(newOp('insert', id, payload, meta), file);
@@ -1083,20 +1132,33 @@ function openEdit(e) {
   bindAmountInput($('#e-amount'));
   bindVoiceButtons('e-voice-status');
   $('#e-cancel').addEventListener('click', () => openDetails(expenses.find((x) => x.id === e.id) || e));
-  $('#edit-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  const saveEdit = async (typeOverride = null, skipTypeCheck = false) => {
     const save = $('#e-save');
     save.disabled = true;
     try {
       const amount = parseAmountInput($('#e-amount').value);
       const description = $('#e-desc').value.trim();
       if (!(amount > 0) || !description) throw new Error('أدخل مبلغاً ووصفاً صحيحين');
+      const chosenType = typeOverride || editType;
+      if (!skipTypeCheck) {
+        const suspect = suggestType(description, $('#e-note').value.trim(), chosenType);
+        if (suspect) {
+          save.disabled = false;
+          showTypeWarning({
+            amount, description, note: $('#e-note').value.trim(),
+            section: $('#e-section').value, chosen: chosenType, suggested: suspect.suggested,
+            onSwitch: () => saveEdit(suspect.suggested, true),
+            onKeep: () => saveEdit(chosenType, true),
+          });
+          return;
+        }
+      }
       const file = $('#e-invoice').files[0] || null;
       const meta = invoiceMeta(file);
       const oldInvoicePath = file && e.invoice_path && e.invoice_path !== 'pending' ? e.invoice_path : null;
       await enqueue(newOp('update', e.id, {
         section: $('#e-section').value,
-        type: editType,
+        type: chosenType,
         amount,
         description,
         expense_date: $('#e-date').value,
@@ -1112,7 +1174,8 @@ function openEdit(e) {
       setStatus('تعذر الحفظ: ' + err.message, true);
       save.disabled = false;
     }
-  });
+  };
+  $('#edit-form').addEventListener('submit', (ev) => { ev.preventDefault(); saveEdit(); });
 }
 
 function confirmDelete(e) {
