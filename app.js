@@ -1,8 +1,13 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
+import {
+  applyOps, coalesce, loadQueue, saveQueue,
+  putFile, getFile, deleteFile, getMeta, setMeta,
+} from './offline.js';
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+// مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
+const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const BUCKET = 'house-invoices';
+const MAX_INVOICE_BYTES = 25 * 1024 * 1024;
 
 const ICONS = {
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3.5 11 12 3.5 20.5 11"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg>',
@@ -33,6 +38,13 @@ const SUGGESTIONS = {
 
 let user = null;
 let expenses = [];
+let serverExpenses = [];
+let queue = [];
+let syncing = false;
+let syncError = '';
+let authenticated = false;
+let retryTimer = null;
+let retryDelay = 5000;
 let view = { name: 'home' };
 let formType = 'materials';
 let editType = 'materials';
@@ -58,15 +70,192 @@ function totals(list) {
   return t;
 }
 
-async function loadExpenses() {
+const myOps = () => queue.filter((o) => user && o.userId === user.id);
+const pendingCount = () => myOps().length;
+const isOnline = () => navigator.onLine !== false;
+
+function rebuildExpenses() {
+  expenses = applyOps(serverExpenses, myOps());
+}
+
+function renderSyncBar() {
+  const bar = $('#sync-bar');
+  if (!bar || !user) return;
+  const pending = pendingCount();
+  let cls = 'ok';
+  let text;
+  if (!isOnline()) {
+    cls = 'off';
+    text = pending
+      ? `غير متصل · ${pending} عملية بانتظار المزامنة، ستُرسل تلقائياً عند عودة الإنترنت`
+      : 'غير متصل · تظهر بياناتك المحفوظة على الجهاز';
+  } else if (syncing) {
+    cls = 'busy';
+    text = pending ? `جارٍ المزامنة · بقي ${pending} عملية` : 'جارٍ المزامنة';
+  } else if (pending) {
+    cls = 'wait';
+    text = syncError
+      ? `تعذرت المزامنة · ${pending} عملية منتظرة`
+      : `${pending} عملية بانتظار المزامنة`;
+  } else {
+    text = 'متصل · كل شيء مزامن ومثبت في قاعدة البيانات';
+  }
+  bar.className = `sync-bar ${cls}`;
+  bar.innerHTML = `<span class="sync-dot" aria-hidden="true"></span><span class="sync-text">${esc(text)}</span>${
+    pending && isOnline() && !syncing
+      ? '<button type="button" class="sync-btn" id="sync-now">مزامنة الآن</button>'
+      : ''
+  }`;
+  $('#sync-now')?.addEventListener('click', () => syncQueue(true));
+}
+
+async function refreshFromServer() {
   const { data, error } = await supabase
     .from('house_expenses')
     .select('*')
     .order('expense_date', { ascending: false })
     .order('created_at', { ascending: false });
   if (error) throw error;
-  expenses = data || [];
+  serverExpenses = data || [];
+  await setMeta(`cache:${user.id}`, serverExpenses);
+  rebuildExpenses();
 }
+
+function invoiceMeta(file) {
+  if (!file) return {};
+  if (file.size > MAX_INVOICE_BYTES) {
+    throw new Error('حجم الفاتورة أكبر من 25 ميغابايت، اختر ملفاً أصغر حتى تُحفظ على الجهاز وتُزامن');
+  }
+  const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
+  return { fileId: crypto.randomUUID(), fileName: file.name, fileType: file.type || '', fileExt: ext };
+}
+
+// إدخال عملية في الطابور الدائم وتطبيقها محلياً فوراً ثم محاولة المزامنة.
+async function enqueue(op, file) {
+  if (file && op.fileId) await putFile(op.fileId, file, op.fileName, op.fileType);
+  const result = coalesce(queue, op);
+  queue = await saveQueue(result.queue);
+  for (const id of result.removeFileIds) await deleteFile(id);
+  rebuildExpenses();
+  renderSyncBar();
+  render();
+  syncQueue();
+}
+
+function newOp(kind, expenseId, payload, extra = {}) {
+  return {
+    opId: crypto.randomUUID(),
+    userId: user.id,
+    kind,
+    expenseId,
+    payload,
+    createdAt: new Date().toISOString(),
+    ...extra,
+  };
+}
+
+async function uploadQueuedInvoice(op) {
+  const stored = await getFile(op.fileId);
+  if (!stored?.blob) throw new Error('ملف الفاتورة المحفوظ على الجهاز غير موجود');
+  const path = `${user.id}/${op.expenseId}-invoice.${op.fileExt || 'bin'}`;
+  const { error } = await supabase.storage.from(BUCKET)
+    .upload(path, stored.blob, { upsert: true, contentType: op.fileType || stored.type || undefined });
+  if (error) throw error;
+  return path;
+}
+
+async function applyOpToServer(op) {
+  if (op.kind === 'insert') {
+    const payload = { ...op.payload };
+    if (op.fileId) payload.invoice_path = await uploadQueuedInvoice(op);
+    // upsert بمعرف العميل نفسه: إعادة الإرسال لا تكرر الصف أبداً.
+    const { error } = await supabase.from('house_expenses').upsert(payload, { onConflict: 'id' });
+    if (error) throw error;
+  } else if (op.kind === 'update') {
+    const payload = { ...op.payload };
+    let newPath = null;
+    if (op.fileId) {
+      newPath = await uploadQueuedInvoice(op);
+      payload.invoice_path = newPath;
+    }
+    if (Object.keys(payload).length) {
+      const { error } = await supabase.from('house_expenses').update(payload).eq('id', op.expenseId);
+      if (error) throw error;
+    }
+    if (op.oldInvoicePath && op.oldInvoicePath !== newPath) {
+      await supabase.storage.from(BUCKET).remove([op.oldInvoicePath]);
+    }
+  } else if (op.kind === 'delete') {
+    if (op.oldInvoicePath) await supabase.storage.from(BUCKET).remove([op.oldInvoicePath]);
+    const { error } = await supabase.from('house_expenses').delete().eq('id', op.expenseId);
+    if (error) throw error;
+  }
+}
+
+function scheduleRetry() {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    retryDelay = Math.min(retryDelay * 2, 60000);
+    syncQueue();
+  }, retryDelay);
+}
+
+async function syncQueue(manual = false) {
+  if (!user || syncing) return;
+  if (!isOnline()) { renderSyncBar(); return; }
+  if (!authenticated) {
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.user?.id === user.id) authenticated = true;
+    } catch { /* تبقى غير موثقة */ }
+    if (!authenticated) {
+      syncError = 'يلزم تسجيل الدخول للمزامنة';
+      if (manual) setStatus('سجّل خروجك ثم دخولك بنفس حساب مصروفي حتى تتم المزامنة', true);
+      renderSyncBar();
+      return;
+    }
+  }
+  if (!pendingCount()) {
+    try { await refreshFromServer(); render(); } catch { /* نبقي البيانات المحفوظة */ }
+    renderSyncBar();
+    return;
+  }
+  syncing = true;
+  syncError = '';
+  renderSyncBar();
+  try {
+    while (pendingCount() && isOnline()) {
+      const op = myOps()[0];
+      await applyOpToServer(op);
+      queue = await saveQueue(queue.filter((o) => o.opId !== op.opId));
+      if (op.fileId) await deleteFile(op.fileId);
+      retryDelay = 5000;
+      rebuildExpenses();
+      renderSyncBar();
+      render();
+    }
+    if (!pendingCount()) {
+      await refreshFromServer();
+      render();
+      setStatus('تمت المزامنة، كل شيء مثبت في قاعدة البيانات');
+    }
+  } catch (err) {
+    syncError = err?.message || 'خطأ غير معروف';
+    if (manual) setStatus('تعذرت المزامنة الآن، سأعيد المحاولة تلقائياً', true);
+    scheduleRetry();
+  } finally {
+    syncing = false;
+    renderSyncBar();
+  }
+}
+
+window.addEventListener('online', () => { retryDelay = 5000; renderSyncBar(); syncQueue(); });
+window.addEventListener('offline', () => renderSyncBar());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') syncQueue();
+});
+setInterval(() => { if (pendingCount() && isOnline()) syncQueue(); }, 30000);
 
 function totalsHtml(t) {
   return `<div class="totals">
@@ -254,7 +443,7 @@ function expenseHtml(e) {
   return `<article class="expense">
     <span class="exp-icon">${ICONS[e.type] || ''}</span>
     <div class="exp-main">
-      <div class="desc">${esc(e.description)}</div>
+      <div class="desc">${esc(e.description)}${e._pending ? ' <span class="pending-badge">بانتظار المزامنة</span>' : ''}</div>
       <div class="meta">${typeName(e.type)} · ${esc(e.expense_date)}${e.note ? ' · ' + esc(e.note) : ''}${e.invoice_path ? ' · توجد فاتورة' : ''}</div>
       <div class="ops">
         <button type="button" class="op-edit" data-edit="${e.id}">تعديل</button>
@@ -288,30 +477,21 @@ function attachInvoice(e) {
     const file = input.files[0];
     if (!file) return;
     try {
-      const path = await uploadInvoice(e.id, file);
-      const { error } = await supabase.from('house_expenses').update({ invoice_path: path }).eq('id', e.id);
-      if (error) throw error;
-      await loadExpenses();
-      setStatus('تم إرفاق الفاتورة');
-      render();
+      const meta = invoiceMeta(file);
+      await enqueue(newOp('update', e.id, {}, meta), file);
+      setStatus(isOnline() ? 'جارٍ إرفاق الفاتورة ومزامنتها' : 'حُفظت الفاتورة على الجهاز وستُرفع عند عودة الإنترنت');
     } catch (err) { setStatus('تعذر إرفاق الفاتورة: ' + err.message, true); }
   });
   input.click();
-}
-
-async function uploadInvoice(expenseId, file) {
-  const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
-  const path = `${user.id}/${expenseId}-${Date.now()}.${ext}`;
-  const { error } = await supabase.storage.from(BUCKET).upload(path, file, { contentType: file.type || undefined });
-  if (error) throw error;
-  return path;
 }
 
 async function addExpense(section) {
   const btn = $('#add-btn');
   btn.disabled = true;
   try {
+    const id = crypto.randomUUID();
     const payload = {
+      id,
       user_id: user.id,
       section,
       type: formType,
@@ -319,20 +499,17 @@ async function addExpense(section) {
       description: $('#f-desc').value.trim(),
       expense_date: $('#f-date').value,
       note: $('#f-note').value.trim(),
+      invoice_path: null,
+      created_at: new Date().toISOString(),
     };
     if (!(payload.amount > 0) || !payload.description) throw new Error('أدخل مبلغاً ووصفاً صحيحين');
-    const { data, error } = await supabase.from('house_expenses').insert(payload).select().single();
-    if (error) throw error;
-    const file = $('#f-invoice').files[0];
-    if (file) {
-      const path = await uploadInvoice(data.id, file);
-      const { error: upErr } = await supabase.from('house_expenses').update({ invoice_path: path }).eq('id', data.id);
-      if (upErr) throw upErr;
-    }
-    await loadExpenses();
+    const file = $('#f-invoice').files[0] || null;
+    const meta = invoiceMeta(file);
+    await enqueue(newOp('insert', id, payload, meta), file);
     closeModal();
-    setStatus('تم تسجيل المصروف');
-    render();
+    setStatus(isOnline()
+      ? 'تم تسجيل المصروف وجارٍ تثبيته في قاعدة البيانات'
+      : 'تم تسجيل المصروف على الجهاز، وسيُثبت في قاعدة البيانات عند عودة الإنترنت');
   } catch (err) {
     const errEl = $('#add-error');
     if (errEl) errEl.textContent = 'تعذر التسجيل: ' + err.message;
@@ -383,26 +560,21 @@ function openEdit(e) {
     const save = $('#e-save');
     save.disabled = true;
     try {
-      const file = $('#e-invoice').files[0];
-      let invoicePath = e.invoice_path;
-      if (file) invoicePath = await uploadInvoice(e.id, file);
-      const { error } = await supabase.from('house_expenses').update({
+      const file = $('#e-invoice').files[0] || null;
+      const meta = invoiceMeta(file);
+      const oldInvoicePath = file && e.invoice_path && e.invoice_path !== 'pending' ? e.invoice_path : null;
+      await enqueue(newOp('update', e.id, {
         section: $('#e-section').value,
         type: editType,
         amount: Number($('#e-amount').value),
         description: $('#e-desc').value.trim(),
         expense_date: $('#e-date').value,
         note: $('#e-note').value.trim(),
-        invoice_path: invoicePath,
-      }).eq('id', e.id);
-      if (error) throw error;
-      if (file && e.invoice_path && e.invoice_path !== invoicePath) {
-        await supabase.storage.from(BUCKET).remove([e.invoice_path]);
-      }
-      await loadExpenses();
+      }, { ...meta, oldInvoicePath }), file);
       closeModal();
-      setStatus('تم حفظ التعديل');
-      render();
+      setStatus(isOnline()
+        ? 'تم حفظ التعديل وجارٍ مزامنته'
+        : 'حُفظ التعديل على الجهاز وسيُزامن عند عودة الإنترنت');
     } catch (err) {
       setStatus('تعذر الحفظ: ' + err.message, true);
       save.disabled = false;
@@ -424,13 +596,12 @@ function confirmDelete(e) {
   $('#d-cancel').addEventListener('click', closeModal);
   $('#d-confirm').addEventListener('click', async () => {
     try {
-      if (e.invoice_path) await supabase.storage.from(BUCKET).remove([e.invoice_path]);
-      const { error } = await supabase.from('house_expenses').delete().eq('id', e.id);
-      if (error) throw error;
-      await loadExpenses();
+      const oldInvoicePath = e.invoice_path && e.invoice_path !== 'pending' ? e.invoice_path : null;
+      await enqueue(newOp('delete', e.id, {}, { oldInvoicePath }));
       closeModal();
-      setStatus('تم حذف المصروف');
-      render();
+      setStatus(isOnline()
+        ? 'تم حذف المصروف وجارٍ مزامنة الحذف'
+        : 'حُذف المصروف على الجهاز وسيُزامن الحذف عند عودة الإنترنت');
     } catch (err) { setStatus('تعذر الحذف: ' + err.message, true); }
   });
 }
@@ -447,20 +618,35 @@ function confirmDeleteInvoice(e) {
   $('#di-cancel').addEventListener('click', closeModal);
   $('#di-confirm').addEventListener('click', async () => {
     try {
-      const { error: rmErr } = await supabase.storage.from(BUCKET).remove([e.invoice_path]);
-      if (rmErr) throw rmErr;
-      const { error } = await supabase.from('house_expenses').update({ invoice_path: null }).eq('id', e.id);
-      if (error) throw error;
-      await loadExpenses();
+      const oldInvoicePath = e.invoice_path !== 'pending' ? e.invoice_path : null;
+      await enqueue(newOp('update', e.id, { invoice_path: null }, { invoiceDelete: true, oldInvoicePath }));
       closeModal();
-      setStatus('تم حذف الفاتورة');
-      render();
+      setStatus(isOnline()
+        ? 'تم حذف الفاتورة وجارٍ مزامنة الحذف'
+        : 'حُذفت الفاتورة على الجهاز وسيُزامن الحذف عند عودة الإنترنت');
     } catch (err) { setStatus('تعذر حذف الفاتورة: ' + err.message, true); }
   });
 }
 
 async function openInvoice(e, download) {
   if (!e?.invoice_path) return;
+  if (e._pendingFile) {
+    const op = myOps().find((o) => o.expenseId === e.id && o.fileId);
+    const stored = op ? await getFile(op.fileId) : null;
+    if (!stored?.blob) { setStatus('ملف الفاتورة المحفوظ على الجهاز غير موجود', true); return; }
+    const url = URL.createObjectURL(stored.blob);
+    if (download) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = stored.name || 'invoice';
+      a.click();
+    } else {
+      window.open(url, '_blank', 'noopener');
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return;
+  }
+  if (!isOnline()) { setStatus('الفاتورة على الخادم وتحتاج إنترنت لفتحها', true); return; }
   const options = download ? { download: true } : undefined;
   const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(e.invoice_path, 120, options);
   if (error) { setStatus('تعذر فتح الفاتورة: ' + error.message, true); return; }
@@ -483,21 +669,35 @@ function exportPdf(title, list) {
   window.print();
 }
 
-async function showApp(sessionUser) {
+async function showApp(sessionUser, isAuthenticated = true) {
   user = sessionUser;
+  authenticated = isAuthenticated;
   $('#login-view').hidden = true;
   $('#main-view').hidden = false;
   try {
-    await loadExpenses();
+    queue = await loadQueue();
+    serverExpenses = (await getMeta(`cache:${user.id}`)) || [];
+    await setMeta('lastUserId', user.id);
+    rebuildExpenses();
     render();
+    renderSyncBar();
+    if (isOnline()) {
+      await syncQueue();
+    } else if (pendingCount()) {
+      setStatus('أنت غير متصل، عملياتك محفوظة على الجهاز وستُزامن تلقائياً');
+    }
   } catch (err) {
     setStatus('تعذر تحميل المصاريف: ' + err.message, true);
+    render();
+    renderSyncBar();
   }
 }
 
 function showLogin() {
   user = null;
+  authenticated = false;
   expenses = [];
+  serverExpenses = [];
   document.body.classList.remove('home-fixed');
   $('#main-view').hidden = true;
   $('#login-view').hidden = false;
@@ -514,14 +714,22 @@ $('#login-form').addEventListener('submit', async (e) => {
   });
   btn.disabled = false;
   if (error) {
-    $('#login-error').textContent = 'تعذر تسجيل الدخول. تأكد من البريد وكلمة سر مصروفي.';
+    $('#login-error').textContent = isOnline()
+      ? 'تعذر تسجيل الدخول. تأكد من البريد وكلمة سر مصروفي.'
+      : 'لا يوجد إنترنت لتسجيل الدخول أول مرة. اتصل ثم حاول مجدداً.';
     return;
   }
   await showApp(data.user);
 });
 
 $('#logout-btn').addEventListener('click', async () => {
-  await supabase.auth.signOut();
+  if (pendingCount() && !confirm(`عندك ${pendingCount()} عملية لم تُزامن بعد. ستبقى محفوظة على الجهاز ولن تُزامن إلا بعد تسجيل دخولك بنفس الحساب. تريد الخروج؟`)) return;
+  const uid = user?.id;
+  await supabase.auth.signOut().catch(() => {});
+  if (uid) {
+    await setMeta(`cache:${uid}`, null);
+    await setMeta('lastUserId', null);
+  }
   showLogin();
 });
 
@@ -529,6 +737,18 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
-const { data: { session } } = await supabase.auth.getSession();
-if (session?.user) await showApp(session.user);
-else showLogin();
+let session = null;
+try {
+  ({ data: { session } } = await Promise.race([
+    supabase.auth.getSession(),
+    new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), 4000)),
+  ]));
+} catch { session = null; }
+if (session?.user) {
+  await showApp(session.user);
+} else {
+  // فتح دون اتصال بعد تسجيل دخول سابق: آخر بيانات محفوظة والطابور على الجهاز.
+  const lastUserId = await getMeta('lastUserId').catch(() => null);
+  if (lastUserId) await showApp({ id: lastUserId }, false);
+  else showLogin();
+}
