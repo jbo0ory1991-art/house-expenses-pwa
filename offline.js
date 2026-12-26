@@ -189,3 +189,44 @@ export async function setMeta(key, value) {
     await tx('meta', 'readwrite', (s) => s.put({ key, value }));
   }
 }
+
+// كشف اتصال حقيقي: حالة الهاتف إشارة أولية فقط، ولا يُعد متصلاً إلا إذا وصل رد فعلي من الخادم.
+export async function probeConnectivity({ browserOnline, fetchImpl, url, headers = {}, timeoutMs = 4000 }) {
+  if (!browserOnline) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    await fetchImpl(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers,
+      signal: controller.signal,
+    });
+    return true; // أي رد HTTP، حتى لو خطأ صلاحيات، يثبت الوصول إلى الخادم.
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// تمييز انقطاع الشبكة عن رد خادم وصل فعلاً مثل 401 أو 403 أو 500.
+export function isNetworkFailure(error) {
+  if (!error) return false;
+  const status = Number(error.status ?? error.statusCode ?? error.code);
+  if (Number.isFinite(status) && status >= 400) return false;
+  const name = String(error.name || '');
+  const message = String(error.message || error).toLowerCase();
+  return status === 0
+    || name === 'AbortError'
+    || name === 'AuthRetryableFetchError'
+    || message.includes('failed to fetch')
+    || message.includes('fetch failed')
+    || message.includes('networkerror')
+    || message.includes('network request failed')
+    || message.includes('load failed')
+    || message.includes('err_internet_disconnected')
+    || message.includes('err_network_changed')
+    || message.includes('err_name_not_resolved')
+    || message.includes('err_connection');
+}

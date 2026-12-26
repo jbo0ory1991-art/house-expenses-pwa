@@ -2,6 +2,7 @@ import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 import {
   applyOps, coalesce, loadQueue, saveQueue,
   putFile, getFile, deleteFile, getMeta, setMeta,
+  probeConnectivity, isNetworkFailure,
 } from './offline.js';
 
 // مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
@@ -45,6 +46,10 @@ let syncError = '';
 let authenticated = false;
 let retryTimer = null;
 let retryDelay = 5000;
+// حالة الاتصال الحقيقي فقط: checking حتى يصل رد فعلي من الخادم، ولا تُبنى على الهاتف وحده.
+let connectivity = 'checking';
+let connectivityProbe = null;
+let lastConnectivityCheckAt = 0;
 let view = { name: 'home' };
 let formType = 'materials';
 let editType = 'materials';
@@ -72,7 +77,56 @@ function totals(list) {
 
 const myOps = () => queue.filter((o) => user && o.userId === user.id);
 const pendingCount = () => myOps().length;
-const isOnline = () => navigator.onLine !== false;
+const browserSaysOnline = () => navigator.onLine !== false;
+const isOnline = () => connectivity === 'online';
+
+function setConnectivity(next) {
+  const previous = connectivity;
+  connectivity = next;
+  renderSyncBar();
+  return previous !== next;
+}
+
+// تحقق شبكي فعلي خفيف إلى خادم Supabase نفسه. بيانات شريحة مفعلة بلا باقة تفشل هنا.
+async function verifyConnectivity({ force = false, syncAfter = true } = {}) {
+  if (!browserSaysOnline()) {
+    setConnectivity('offline');
+    return false;
+  }
+  if (connectivityProbe) return connectivityProbe;
+  if (!force && connectivity === 'online' && Date.now() - lastConnectivityCheckAt < 10000) {
+    return true;
+  }
+  if (connectivity !== 'online') setConnectivity('checking');
+  connectivityProbe = (async () => {
+    const reachable = await probeConnectivity({
+      browserOnline: browserSaysOnline(),
+      fetchImpl: (...args) => fetch(...args),
+      url: `${SUPABASE_URL}/auth/v1/health?probe=${Date.now()}`,
+      headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
+      timeoutMs: 4000,
+    });
+    lastConnectivityCheckAt = Date.now();
+    const changed = setConnectivity(reachable ? 'online' : 'offline');
+    if (reachable && syncAfter && user && (changed || pendingCount())) {
+      retryDelay = 5000;
+      syncQueue(false, { skipProbe: true });
+    }
+    return reachable;
+  })();
+  try {
+    return await connectivityProbe;
+  } finally {
+    connectivityProbe = null;
+  }
+}
+
+function markNetworkFailure(error) {
+  if (!isNetworkFailure(error)) return false;
+  lastConnectivityCheckAt = Date.now();
+  setConnectivity('offline');
+  return true;
+}
 
 function rebuildExpenses() {
   expenses = applyOps(serverExpenses, myOps());
@@ -84,11 +138,16 @@ function renderSyncBar() {
   const pending = pendingCount();
   let cls = 'ok';
   let text;
-  if (!isOnline()) {
+  if (connectivity === 'checking') {
+    cls = 'wait';
+    text = pending
+      ? `جارٍ التحقق من الاتصال الحقيقي · ${pending} عملية بانتظار المزامنة`
+      : 'جارٍ التحقق من الاتصال الحقيقي';
+  } else if (!isOnline()) {
     cls = 'off';
     text = pending
-      ? `غير متصل · ${pending} عملية بانتظار المزامنة، ستُرسل تلقائياً عند عودة الإنترنت`
-      : 'غير متصل · تظهر بياناتك المحفوظة على الجهاز';
+      ? `غير متصل فعلياً · ${pending} عملية بانتظار المزامنة، ستُرسل تلقائياً عند عودة الإنترنت`
+      : 'غير متصل فعلياً · تظهر بياناتك المحفوظة على الجهاز';
   } else if (syncing) {
     cls = 'busy';
     text = pending ? `جارٍ المزامنة · بقي ${pending} عملية` : 'جارٍ المزامنة';
@@ -102,7 +161,7 @@ function renderSyncBar() {
   }
   bar.className = `sync-bar ${cls}`;
   bar.innerHTML = `<span class="sync-dot" aria-hidden="true"></span><span class="sync-text">${esc(text)}</span>${
-    pending && isOnline() && !syncing
+    pending && !syncing
       ? '<button type="button" class="sync-btn" id="sync-now">مزامنة الآن</button>'
       : ''
   }`;
@@ -201,14 +260,22 @@ function scheduleRetry() {
   }, retryDelay);
 }
 
-async function syncQueue(manual = false) {
+async function syncQueue(manual = false, { skipProbe = false } = {}) {
   if (!user || syncing) return;
+  if (!skipProbe) {
+    const reachable = await verifyConnectivity({ force: manual, syncAfter: false });
+    if (!reachable) {
+      if (manual) setStatus('لا يوجد اتصال إنترنت حقيقي الآن، عملياتك محفوظة وستُزامن تلقائياً', true);
+      renderSyncBar();
+      return;
+    }
+  }
   if (!isOnline()) { renderSyncBar(); return; }
   if (!authenticated) {
     try {
       const { data } = await supabase.auth.getSession();
       if (data.session?.user?.id === user.id) authenticated = true;
-    } catch { /* تبقى غير موثقة */ }
+    } catch (err) { markNetworkFailure(err); }
     if (!authenticated) {
       syncError = 'يلزم تسجيل الدخول للمزامنة';
       if (manual) setStatus('سجّل خروجك ثم دخولك بنفس حساب مصروفي حتى تتم المزامنة', true);
@@ -217,7 +284,13 @@ async function syncQueue(manual = false) {
     }
   }
   if (!pendingCount()) {
-    try { await refreshFromServer(); render(); } catch { /* نبقي البيانات المحفوظة */ }
+    try {
+      await refreshFromServer();
+      setConnectivity('online');
+      render();
+    } catch (err) {
+      markNetworkFailure(err);
+    }
     renderSyncBar();
     return;
   }
@@ -225,7 +298,7 @@ async function syncQueue(manual = false) {
   syncError = '';
   renderSyncBar();
   try {
-    while (pendingCount() && isOnline()) {
+    while (pendingCount()) {
       const op = myOps()[0];
       await applyOpToServer(op);
       queue = await saveQueue(queue.filter((o) => o.opId !== op.opId));
@@ -237,12 +310,18 @@ async function syncQueue(manual = false) {
     }
     if (!pendingCount()) {
       await refreshFromServer();
+      setConnectivity('online');
       render();
       setStatus('تمت المزامنة، كل شيء مثبت في قاعدة البيانات');
     }
   } catch (err) {
+    const networkFailure = markNetworkFailure(err);
     syncError = err?.message || 'خطأ غير معروف';
-    if (manual) setStatus('تعذرت المزامنة الآن، سأعيد المحاولة تلقائياً', true);
+    if (manual) {
+      setStatus(networkFailure
+        ? 'لا يوجد اتصال إنترنت حقيقي الآن، عملياتك محفوظة وستُزامن تلقائياً'
+        : 'تعذرت المزامنة الآن، سأعيد المحاولة تلقائياً', true);
+    }
     scheduleRetry();
   } finally {
     syncing = false;
@@ -250,12 +329,22 @@ async function syncQueue(manual = false) {
   }
 }
 
-window.addEventListener('online', () => { retryDelay = 5000; renderSyncBar(); syncQueue(); });
-window.addEventListener('offline', () => renderSyncBar());
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') syncQueue();
+// أحداث الهاتف إشارة لبدء التحقق فقط، وليست إثباتاً للاتصال.
+window.addEventListener('online', () => {
+  retryDelay = 5000;
+  setConnectivity('checking');
+  verifyConnectivity({ force: true });
 });
-setInterval(() => { if (pendingCount() && isOnline()) syncQueue(); }, 30000);
+window.addEventListener('offline', () => setConnectivity('offline'));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') verifyConnectivity({ force: true });
+});
+// إعادة تحقق دورية خفيفة: أسرع عند الانتظار أو الانقطاع، وأبطأ عند اتصال مستقر بلا عمليات.
+setInterval(() => {
+  if (document.visibilityState !== 'visible' || !user) return;
+  const interval = pendingCount() || connectivity !== 'online' ? 15000 : 60000;
+  if (Date.now() - lastConnectivityCheckAt >= interval) verifyConnectivity();
+}, 5000);
 
 function totalsHtml(t) {
   return `<div class="totals">
@@ -649,7 +738,12 @@ async function openInvoice(e, download) {
   if (!isOnline()) { setStatus('الفاتورة على الخادم وتحتاج إنترنت لفتحها', true); return; }
   const options = download ? { download: true } : undefined;
   const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(e.invoice_path, 120, options);
-  if (error) { setStatus('تعذر فتح الفاتورة: ' + error.message, true); return; }
+  if (error) {
+    markNetworkFailure(error);
+    setStatus('تعذر فتح الفاتورة: ' + error.message, true);
+    return;
+  }
+  setConnectivity('online');
   window.open(data.signedUrl, '_blank', 'noopener');
 }
 
@@ -680,11 +774,12 @@ async function showApp(sessionUser, isAuthenticated = true) {
     await setMeta('lastUserId', user.id);
     rebuildExpenses();
     render();
-    renderSyncBar();
-    if (isOnline()) {
-      await syncQueue();
+    setConnectivity(browserSaysOnline() ? 'checking' : 'offline');
+    const reachable = await verifyConnectivity({ force: true, syncAfter: false });
+    if (reachable) {
+      await syncQueue(false, { skipProbe: true });
     } else if (pendingCount()) {
-      setStatus('أنت غير متصل، عملياتك محفوظة على الجهاز وستُزامن تلقائياً');
+      setStatus('لا يوجد اتصال إنترنت حقيقي، عملياتك محفوظة على الجهاز وستُزامن تلقائياً');
     }
   } catch (err) {
     setStatus('تعذر تحميل المصاريف: ' + err.message, true);
@@ -714,11 +809,13 @@ $('#login-form').addEventListener('submit', async (e) => {
   });
   btn.disabled = false;
   if (error) {
-    $('#login-error').textContent = isOnline()
-      ? 'تعذر تسجيل الدخول. تأكد من البريد وكلمة سر مصروفي.'
-      : 'لا يوجد إنترنت لتسجيل الدخول أول مرة. اتصل ثم حاول مجدداً.';
+    const networkFailure = markNetworkFailure(error) || !(await verifyConnectivity({ force: true, syncAfter: false }));
+    $('#login-error').textContent = networkFailure
+      ? 'لا يوجد اتصال إنترنت حقيقي لتسجيل الدخول أول مرة. اتصل ثم حاول مجدداً.'
+      : 'تعذر تسجيل الدخول. تأكد من البريد وكلمة سر مصروفي.';
     return;
   }
+  setConnectivity('online');
   await showApp(data.user);
 });
 
