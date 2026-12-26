@@ -4,10 +4,19 @@ import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const BUCKET = 'house-invoices';
 
+const ICONS = {
+  cube: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.5 21 7.5v9l-9 5-9-5v-9l9-5Z"/><path d="M3 7.5 12 12.5l9-5M12 12.5v9"/></svg>',
+  structure: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 12h16M12 4v16"/></svg>',
+  finishing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="13" height="5" rx="1"/><path d="M16 6.5h3.5v5H12v3"/><rect x="10.5" y="14.5" width="3" height="6" rx="1"/></svg>',
+  materials: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 9.5 8 7l5 2.5L8 12 3 9.5Z"/><path d="M3 9.5V15l5 2.5V12M13 9.5V15l-5 2.5M11 15.5l5-2.5 5 2.5-5 2.5-5-2.5Z"/><path d="M11 15.5V20l5 2 5-2v-4.5M21 15.5l-5 2.5"/></svg>',
+  labor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 16v-2.5A7 7 0 0 1 10 6.7V5h4v1.7a7 7 0 0 1 5 6.8V16"/><path d="M3 19h18M5 16h14v3H5z"/></svg>',
+  machinery: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 6h11v10h-11zM13.5 10h4l3.5 3.5V16h-7.5"/><circle cx="6.5" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/><path d="M8.3 18h6.9M2.5 16v2h2.2M18.8 18h2.7v-2"/></svg>',
+};
+
 const SECTIONS = [
-  { key: 'cube', name: 'التكعيب' },
-  { key: 'structure', name: 'الهيكل' },
-  { key: 'finishing', name: 'التشطيب' },
+  { key: 'cube', name: 'التكعيب', sub: 'تكعيب البيت والأساس' },
+  { key: 'structure', name: 'الهيكل', sub: 'بناء الهيكل والسقف' },
+  { key: 'finishing', name: 'التشطيب', sub: 'التشطيبات واللمسات الأخيرة' },
 ];
 const TYPES = [
   { key: 'materials', name: 'مواد' },
@@ -30,7 +39,7 @@ let filterType = 'all';
 let searchText = '';
 
 const $ = (sel) => document.querySelector(sel);
-const fmt = (n) => new Intl.NumberFormat('ar-IQ').format(Math.round(Number(n) || 0));
+const fmt = (n) => new Intl.NumberFormat('en-US').format(Math.round(Number(n) || 0));
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sectionName = (k) => SECTIONS.find((s) => s.key === k)?.name || k;
 const typeName = (k) => TYPES.find((t) => t.key === k)?.name || k;
@@ -60,7 +69,10 @@ async function loadExpenses() {
 
 function totalsHtml(t) {
   return `<div class="totals">
-    ${TYPES.map((ty) => `<div class="t">${ty.name}<b>${fmt(t[ty.key])}</b></div>`).join('')}
+    ${TYPES.map((ty) => {
+      const pct = t.grand ? Math.round((t[ty.key] / t.grand) * 100) : 0;
+      return `<div class="t"><span class="tname">${ICONS[ty.key]}${ty.name} <span class="pct">${pct}%</span></span><b>${fmt(t[ty.key])}</b></div>`;
+    }).join('')}
   </div>`;
 }
 
@@ -73,23 +85,34 @@ function renderHome() {
   const all = totals(expenses);
   $('#content').innerHTML = `
     <section class="card grand">
-      <div>الإجمالي العام لجميع الأقسام</div>
-      <div class="amount">${fmt(all.grand)} دينار</div>
-      <div>${all.count} مصروف</div>
+      <div class="grand-head">
+        <span class="grand-label">إجمالي مصاريف البناء — جميع الأقسام</span>
+        <button class="pdf-btn" id="pdf-all" type="button">تقرير PDF شامل</button>
+      </div>
+      <div class="amount">${fmt(all.grand)} <small>دينار</small></div>
+      <div class="count">${all.count} مصروف مسجل بكل الأقسام</div>
+      ${totalsHtml(all)}
     </section>
-    <section class="card">${totalsHtml(all)}
-      <div class="actions"><button class="primary" id="pdf-all" type="button">تصدير PDF شامل</button></div>
-    </section>
+    <div class="home-head">
+      <h2>أقسام البناء</h2>
+      <p>ادخل أي قسم حتى تسجّل مصاريفه بمواد وعمال وآليات وتشوف إجمالياته.</p>
+    </div>
     ${SECTIONS.map((s) => {
       const list = expenses.filter((e) => e.section === s.key);
       const t = totals(list);
       const pct = all.grand ? Math.round((t.grand / all.grand) * 100) : 0;
       return `<button class="card section-card" type="button" data-section="${s.key}">
-        <div class="row"><span class="name">${s.name}</span><span class="sum">${fmt(t.grand)} دينار</span></div>
+        <div class="row">
+          <span class="sec-icon">${ICONS[s.key]}</span>
+          <span class="sec-titles"><span class="name">${s.name}</span><span class="sub">${s.sub}</span></span>
+          <span class="sec-sum"><span class="sum">${fmt(t.grand)}</span><small>دينار · ${pct}% من الكلي</small></span>
+        </div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="breakdown">
-          <span>${pct}% من الكلي</span><span>${t.count} مصروف</span>
-          <span>مواد ${fmt(t.materials)}</span><span>عمال ${fmt(t.labor)}</span><span>آليات ${fmt(t.machinery)}</span>
+          <span>مواد <b>${fmt(t.materials)}</b></span>
+          <span>عمال <b>${fmt(t.labor)}</b></span>
+          <span>آليات <b>${fmt(t.machinery)}</b></span>
+          <span class="open">${t.count} مصروف · افتح القسم ‹</span>
         </div>
       </button>`;
     }).join('')}`;
@@ -134,7 +157,7 @@ function renderSection(section) {
           <datalist id="desc-suggestions">${suggestions.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
         </label>
         <div class="two">
-          <label>التاريخ<input id="f-date" type="date" value="${today()}" required></label>
+          <label>التاريخ<input id="f-date" type="date" lang="en-GB" value="${today()}" required></label>
           <label>ملاحظة<input id="f-note" placeholder="اختيارية"></label>
         </div>
         <div class="actions">
@@ -145,9 +168,11 @@ function renderSection(section) {
       </form>
     </section>
     <section class="card">
-      <h2>إجماليات ${sectionName(section)}: ${fmt(t.grand)} دينار</h2>
+      <div class="sec-total-head">
+        <h2>إجماليات ${sectionName(section)}: ${fmt(t.grand)} دينار</h2>
+        <button class="pdf-btn" id="pdf-section" type="button">تقرير PDF</button>
+      </div>
       ${totalsHtml(t)}
-      <div class="actions"><button class="primary" id="pdf-section" type="button">تصدير PDF للقسم</button></div>
     </section>
     <section class="card">
       <h2>المصاريف (${shown.length})</h2>
@@ -189,18 +214,20 @@ function restoreAddForm(v) {
 
 function expenseHtml(e) {
   return `<article class="expense">
-    <div>
-      <div class="desc">${esc(e.description)} <span class="badge">${typeName(e.type)}</span></div>
-      <div class="meta">${esc(e.expense_date)}${e.note ? ' · ' + esc(e.note) : ''}${e.invoice_path ? ' · توجد فاتورة' : ''}</div>
+    <span class="exp-icon">${ICONS[e.type] || ''}</span>
+    <div class="exp-main">
+      <div class="desc">${esc(e.description)}</div>
+      <div class="meta">${typeName(e.type)} · ${esc(e.expense_date)}${e.note ? ' · ' + esc(e.note) : ''}${e.invoice_path ? ' · توجد فاتورة' : ''}</div>
       <div class="ops">
-        <button type="button" data-edit="${e.id}">تعديل</button>
-        <button type="button" data-delete="${e.id}">حذف</button>
+        <button type="button" class="op-edit" data-edit="${e.id}">تعديل</button>
+        <button type="button" class="op-del" data-delete="${e.id}">حذف</button>
         ${e.invoice_path ? `<button type="button" data-view-invoice="${e.id}">عرض الفاتورة</button>
         <button type="button" data-download-invoice="${e.id}">تنزيل الفاتورة</button>
-        <button type="button" data-delete-invoice="${e.id}">حذف الفاتورة</button>` : ''}
+        <button type="button" data-delete-invoice="${e.id}">حذف الفاتورة</button>`
+        : `<button type="button" data-attach-invoice="${e.id}">إرفاق فاتورة</button>`}
       </div>
     </div>
-    <div class="amt">${fmt(e.amount)} دينار</div>
+    <div class="amt">${fmt(e.amount)}</div>
   </article>`;
 }
 
@@ -211,6 +238,27 @@ function bindExpenseButtons() {
   document.querySelectorAll('[data-view-invoice]').forEach((b) => b.addEventListener('click', () => openInvoice(byId(b.dataset.viewInvoice), false)));
   document.querySelectorAll('[data-download-invoice]').forEach((b) => b.addEventListener('click', () => openInvoice(byId(b.dataset.downloadInvoice), true)));
   document.querySelectorAll('[data-delete-invoice]').forEach((b) => b.addEventListener('click', () => confirmDeleteInvoice(byId(b.dataset.deleteInvoice))));
+  document.querySelectorAll('[data-attach-invoice]').forEach((b) => b.addEventListener('click', () => attachInvoice(byId(b.dataset.attachInvoice))));
+}
+
+function attachInvoice(e) {
+  if (!e) return;
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*,application/pdf';
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      const path = await uploadInvoice(e.id, file);
+      const { error } = await supabase.from('house_expenses').update({ invoice_path: path }).eq('id', e.id);
+      if (error) throw error;
+      await loadExpenses();
+      setStatus('تم إرفاق الفاتورة');
+      render();
+    } catch (err) { setStatus('تعذر إرفاق الفاتورة: ' + err.message, true); }
+  });
+  input.click();
 }
 
 async function uploadInvoice(expenseId, file) {
@@ -272,7 +320,7 @@ function openEdit(e) {
       ${quickHtml('edit')}
       <label>الوصف<input id="e-desc" value="${esc(e.description)}" required></label>
       <div class="two">
-        <label>التاريخ<input id="e-date" type="date" value="${esc(e.expense_date)}" required></label>
+        <label>التاريخ<input id="e-date" type="date" lang="en-GB" value="${esc(e.expense_date)}" required></label>
         <label>ملاحظة<input id="e-note" value="${esc(e.note || '')}"></label>
       </div>
       <label>${e.invoice_path ? 'استبدال الفاتورة' : 'إرفاق فاتورة'}
