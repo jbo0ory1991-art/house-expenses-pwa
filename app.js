@@ -540,8 +540,11 @@ function renderSection(section) {
       ${totalsHtml(t)}
       <button class="add-btn" id="open-add" type="button">+ تسجيل مصروف جديد</button>
     </section>
-    <section class="card">
-      <h2>المصاريف (${shown.length})</h2>
+    <section class="list-wrap">
+      <div class="list-head">
+        <h2>المصاريف المسجلة</h2>
+        <span class="list-count">${shown.length} مصروف</span>
+      </div>
       <div class="toolbar">
         <input id="search" type="search" placeholder="بحث بالوصف أو الملاحظة" value="${esc(searchText)}">
         <select id="filter">
@@ -549,7 +552,7 @@ function renderSection(section) {
           ${TYPES.map((ty) => `<option value="${ty.key}" ${filterType === ty.key ? 'selected' : ''}>${ty.name}</option>`).join('')}
         </select>
       </div>
-      ${shown.length ? shown.map(expenseHtml).join('') : '<div class="empty">لا توجد مصاريف مطابقة</div>'}
+      ${shown.length ? shown.map(expenseHtml).join('') : '<div class="empty card">لا توجد مصاريف مطابقة</div>'}
     </section>`;
 
   $('#pdf-section').addEventListener('click', () => exportPdf(`تقرير قسم ${sectionName(section)}`, shown));
@@ -606,11 +609,15 @@ function openAddModal(section) {
 }
 
 function expenseHtml(e) {
-  return `<article class="expense">
+  return `<article class="expense type-${esc(e.type)}">
     <span class="exp-icon">${ICONS[e.type] || ''}</span>
     <div class="exp-main">
-      <div class="desc">${esc(e.description)}${e._pending ? ' <span class="pending-badge">بانتظار المزامنة</span>' : ''}</div>
-      <div class="meta">${typeName(e.type)} · ${esc(e.expense_date)}${e.note ? ' · ' + esc(e.note) : ''}${e.invoice_path ? ' · توجد فاتورة' : ''}</div>
+      <div class="desc-row">
+        <span class="desc">${esc(e.description)}</span>
+        <span class="type-chip">${typeName(e.type)}</span>
+        ${e._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
+      </div>
+      <div class="meta">${esc(e.expense_date)}${e.note ? ' · ' + esc(e.note) : ''}${e.invoice_path ? ' · توجد فاتورة' : ''}</div>
       <div class="ops">
         <button type="button" class="op-edit" data-edit="${e.id}">تعديل</button>
         <button type="button" class="op-del" data-delete="${e.id}">حذف</button>
@@ -620,7 +627,7 @@ function expenseHtml(e) {
         : `<button type="button" data-attach-invoice="${e.id}">إرفاق فاتورة</button>`}
       </div>
     </div>
-    <div class="amt">${fmt(e.amount)}</div>
+    <div class="amt">${fmt(e.amount)}<small>دينار</small></div>
   </article>`;
 }
 
