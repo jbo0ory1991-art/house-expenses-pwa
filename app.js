@@ -69,6 +69,47 @@ const sectionName = (k) => SECTIONS.find((s) => s.key === k)?.name || k;
 const typeName = (k) => TYPES.find((t) => t.key === k)?.name || k;
 const today = () => new Date().toISOString().slice(0, 10);
 
+// فارزة الآلاف في حقل المبلغ أثناء الكتابة: 1000 يظهر 1,000 و50000 يظهر 50,000،
+// والحفظ يفكّ الفواصل ويرسل الرقم الصحيح دونها إلى الطابور وقاعدة البيانات.
+const normalizeAmountText = (value) => String(value ?? '')
+  .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+  .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+  .replace(/[٫٬،\s]/g, (c) => (c === '٫' ? '.' : ''));
+function formatAmountInput(value) {
+  const clean = normalizeAmountText(value).replace(/[^0-9.]/g, '');
+  if (!clean) return '';
+  const dot = clean.indexOf('.');
+  let intPart = dot === -1 ? clean : clean.slice(0, dot);
+  const decPart = dot === -1 ? null : clean.slice(dot + 1).replace(/\./g, '');
+  intPart = intPart.replace(/^0+(?=\d)/, '') || '0';
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return decPart === null ? grouped : grouped + '.' + decPart;
+}
+function parseAmountInput(value) {
+  const clean = normalizeAmountText(value).replace(/,/g, '');
+  return clean === '' || clean === '.' ? NaN : Number(clean);
+}
+function bindAmountInput(input) {
+  if (!input) return;
+  const reformat = () => {
+    const caret = input.selectionStart ?? input.value.length;
+    const significantBefore = normalizeAmountText(input.value.slice(0, caret)).replace(/[^0-9.]/g, '').length;
+    const formatted = formatAmountInput(input.value);
+    if (formatted === input.value) return;
+    input.value = formatted;
+    // إعادة مؤشر الكتابة بعد العدد نفسه من الأرقام حتى لا يقفز أثناء الكتابة والحذف.
+    let pos = 0;
+    let seen = 0;
+    while (pos < formatted.length && seen < significantBefore) {
+      if (/[0-9.]/.test(formatted[pos])) seen += 1;
+      pos += 1;
+    }
+    try { input.setSelectionRange(pos, pos); } catch { /* حقل غير قابل للتحديد */ }
+  };
+  input.addEventListener('input', reformat);
+  input.value = formatAmountInput(input.value);
+}
+
 function setStatus(msg, isError = false) {
   const el = $('#status');
   el.textContent = msg || '';
@@ -164,7 +205,7 @@ function bindVoiceButtons(statusId) {
             say(`سمعت «${heard}» ولم أفهم منه مبلغاً، جرّب مرة أخرى أو اكتبه يدوياً.`);
             return;
           }
-          input.value = amount;
+          input.value = formatAmountInput(amount);
           say(`سمعت «${heard}» وكتبت المبلغ ${fmt(amount)} دينار.`);
         } else {
           input.value = input.value.trim() ? input.value.trim() + ' ' + heard : heard;
@@ -691,7 +732,7 @@ function openAddModal(section) {
     <form id="add-form">
       ${typeRowHtml(formType, 'form')}
       <label>المبلغ (دينار)
-        <span class="voice-field"><input id="f-amount" type="number" inputmode="numeric" min="1" step="any" required placeholder="0">${micBtnHtml('f-amount', 'amount', 'للمبلغ')}</span>
+        <span class="voice-field"><input id="f-amount" type="text" inputmode="decimal" autocomplete="off" required placeholder="0">${micBtnHtml('f-amount', 'amount', 'للمبلغ')}</span>
       </label>
       ${quickHtml('form')}
       <label>الوصف
@@ -718,11 +759,12 @@ function openAddModal(section) {
       $('#desc-suggestions').innerHTML = suggestionsFor(formType).map((s) => `<option value="${esc(s)}">`).join('');
     }));
   document.querySelectorAll('[data-form-quick]').forEach((b) =>
-    b.addEventListener('click', () => { const input = $('#f-amount'); input.value = (Number(input.value) || 0) + Number(b.dataset.formQuick); }));
+    b.addEventListener('click', () => { const input = $('#f-amount'); input.value = formatAmountInput((parseAmountInput(input.value) || 0) + Number(b.dataset.formQuick)); input.focus(); }));
   $('#f-invoice').addEventListener('change', (e) => {
     $('#f-invoice-name').textContent = e.target.files[0] ? `الفاتورة: ${e.target.files[0].name}` : '';
   });
   $('#add-cancel').addEventListener('click', closeModal);
+  bindAmountInput($('#f-amount'));
   bindVoiceButtons('f-voice-status');
   $('#add-form').addEventListener('submit', (e) => { e.preventDefault(); addExpense(section); });
   $('#f-amount').focus();
@@ -830,7 +872,7 @@ async function addExpense(section) {
       user_id: user.id,
       section,
       type: formType,
-      amount: Number($('#f-amount').value),
+      amount: parseAmountInput($('#f-amount').value),
       description: $('#f-desc').value.trim(),
       expense_date: $('#f-date').value,
       note: $('#f-note').value.trim(),
@@ -872,7 +914,7 @@ function openEdit(e) {
         <select id="e-section">${SECTIONS.map((s) => `<option value="${s.key}" ${s.key === e.section ? 'selected' : ''}>${s.name}</option>`).join('')}</select>
       </label>
       ${typeRowHtml(editType, 'edit')}
-      <label>المبلغ (دينار)<span class="voice-field"><input id="e-amount" type="number" inputmode="numeric" min="1" step="any" value="${e.amount}" required>${micBtnHtml('e-amount', 'amount', 'للمبلغ')}</span></label>
+      <label>المبلغ (دينار)<span class="voice-field"><input id="e-amount" type="text" inputmode="decimal" autocomplete="off" value="${formatAmountInput(e.amount)}" required>${micBtnHtml('e-amount', 'amount', 'للمبلغ')}</span></label>
       ${quickHtml('edit')}
       <label>الوصف<span class="voice-field"><input id="e-desc" value="${esc(e.description)}" required>${micBtnHtml('e-desc', 'text', 'للوصف')}</span></label>
       <div class="two">
@@ -892,7 +934,8 @@ function openEdit(e) {
   document.querySelectorAll('[data-edit-type]').forEach((b) =>
     b.addEventListener('click', () => { editType = b.dataset.editType; document.querySelectorAll('[data-edit-type]').forEach((x) => x.classList.toggle('active', x === b)); }));
   document.querySelectorAll('[data-edit-quick]').forEach((b) =>
-    b.addEventListener('click', () => { const input = $('#e-amount'); input.value = (Number(input.value) || 0) + Number(b.dataset.editQuick); }));
+    b.addEventListener('click', () => { const input = $('#e-amount'); input.value = formatAmountInput((parseAmountInput(input.value) || 0) + Number(b.dataset.editQuick)); input.focus(); }));
+  bindAmountInput($('#e-amount'));
   bindVoiceButtons('e-voice-status');
   $('#e-cancel').addEventListener('click', () => openDetails(expenses.find((x) => x.id === e.id) || e));
   $('#edit-form').addEventListener('submit', async (ev) => {
@@ -900,7 +943,7 @@ function openEdit(e) {
     const save = $('#e-save');
     save.disabled = true;
     try {
-      const amount = Number($('#e-amount').value);
+      const amount = parseAmountInput($('#e-amount').value);
       const description = $('#e-desc').value.trim();
       if (!(amount > 0) || !description) throw new Error('أدخل مبلغاً ووصفاً صحيحين');
       const file = $('#e-invoice').files[0] || null;
