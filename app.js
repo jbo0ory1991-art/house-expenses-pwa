@@ -1026,7 +1026,7 @@ function showTypeWarning({ amount, description, note, section, chosen, suggested
       <div class="detail-row"><span class="detail-label">النوع المختار</span><span class="detail-value warn-chosen">${typeName(chosen)}</span></div>
     </div>
     <div class="warn-actions">
-      <button type="button" class="primary" id="warn-switch">بدّل إلى ${typeName(suggested)} واحفظ</button>
+      <button type="button" class="primary warn-switch" id="warn-switch">بدّل إلى ${typeName(suggested)} واحفظ</button>
       <button type="button" id="warn-keep">احفظ كما هو على ${typeName(chosen)}</button>
       <button type="button" id="warn-back-btn">رجوع للتعديل</button>
     </div>
