@@ -33,6 +33,18 @@ export function applyOps(serverExpenses, ops) {
     String(b.created_at || '').localeCompare(String(a.created_at || '')));
 }
 
+// حالة قفل الأقسام الفعالة: حالة الخادم مع عمليات القفل/الفتح المعلقة
+// مطبقة فوقها بالترتيب، حتى يختفي تبويب القسم فوراً دون اتصال أيضاً.
+export function applyLockOps(serverLocks, ops) {
+  const locks = { ...(serverLocks || {}) };
+  for (const op of ops || []) {
+    if (op.kind === 'section-lock' && op.payload?.section) {
+      locks[op.payload.section] = Boolean(op.payload.locked);
+    }
+  }
+  return locks;
+}
+
 // دمج عملية جديدة في الطابور دون تناقض. يعيد الطابور الجديد ومعرفات ملفات لم تعد لازمة.
 export function coalesce(queue, op) {
   const removeFileIds = [];
@@ -53,6 +65,17 @@ export function coalesce(queue, op) {
     target.fileType = source.fileType;
     target.fileExt = source.fileExt;
   };
+
+  // قفل ثم فتح قبل المزامنة (أو العكس) ينهار إلى عملية واحدة بأحدث حالة
+  // وفي موضعها الأصلي بعد العمليات المعلقة السابقة على مصاريف القسم.
+  if (op.kind === 'section-lock') {
+    if (existing && existing.kind === 'section-lock') {
+      existing.payload = { ...op.payload };
+      return { queue: ops, removeFileIds };
+    }
+    ops.push(op);
+    return { queue: ops, removeFileIds };
+  }
 
   if (!existing) {
     if (op.kind === 'update' && op.invoiceDelete && !op.oldInvoicePath) {
@@ -119,6 +142,7 @@ export function coalesce(queue, op) {
 // العملية المعلقة ووصول جلب الخادم التالي.
 export function mergeAppliedOp(serverExpenses, displayedExpenses, op, resultPayload = {}) {
   const server = serverExpenses || [];
+  if (op.kind === 'section-lock') return server;
   if (op.kind === 'delete') return server.filter((e) => e.id !== op.expenseId);
   const displayed = (displayedExpenses || []).find((e) => e.id === op.expenseId);
   const existing = server.find((e) => e.id === op.expenseId);
@@ -237,7 +261,7 @@ export async function loadQueue() {
   // تجاهل أي عملية غير معروفة بقيت في طابور الجهاز من نسخة أقدم،
   // حتى لا تعلق المزامنة أو تظهر كعملية منتظرة بلا معنى.
   return (all || [])
-    .filter((op) => ['insert', 'update', 'delete'].includes(op.kind))
+    .filter((op) => ['insert', 'update', 'delete', 'section-lock'].includes(op.kind))
     .sort((a, b) => a.seq - b.seq);
 }
 

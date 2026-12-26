@@ -1,6 +1,6 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 import {
-  applyOps, coalesce, loadQueue, saveQueue, mergeAppliedOp,
+  applyOps, applyLockOps, coalesce, loadQueue, saveQueue, mergeAppliedOp,
   putFile, getFile, deleteFile, getMeta, setMeta,
   probeConnectivity, isNetworkFailure, shouldProbeNow,
 } from './offline.js';
@@ -20,6 +20,9 @@ const ICONS = {
   labor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 16v-2.5A7 7 0 0 1 10 6.7V5h4v1.7a7 7 0 0 1 5 6.8V16"/><path d="M3 19h18M5 16h14v3H5z"/></svg>',
   machinery: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 6h11v10h-11zM13.5 10h4l3.5 3.5V16h-7.5"/><circle cx="6.5" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/><path d="M8.3 18h6.9M2.5 16v2h2.2M18.8 18h2.7v-2"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/><circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"/></svg>',
+  unlock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.9-.9"/><circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9.5 6 6 6-6"/></svg>',
 };
 
 const SECTIONS = [
@@ -61,6 +64,8 @@ let editType = 'materials';
 let filterType = 'all';
 let searchText = '';
 let modalState = null; // {kind:'details', id, mode:'view'|'edit'} لتحديث التفاصيل عند المزامنة
+let serverLocks = {}; // حالة قفل الأقسام كما هي في قاعدة البيانات
+let lockMenuOpen = false;
 
 const $ = (sel) => document.querySelector(sel);
 const fmt = (n) => new Intl.NumberFormat('en-US').format(Math.round(Number(n) || 0));
@@ -231,6 +236,8 @@ function totals(list) {
 }
 
 const myOps = () => queue.filter((o) => user && o.userId === user.id);
+const effectiveLocks = () => applyLockOps(serverLocks, myOps());
+const isSectionLocked = (section) => Boolean(effectiveLocks()[section]);
 const pendingCount = () => myOps().length;
 const browserSaysOnline = () => navigator.onLine !== false;
 const isOnline = () => connectivity === 'online';
@@ -325,14 +332,109 @@ function renderSyncBar() {
     text = 'متصل الآن';
   }
   bar.className = `sync-bar ${cls}`;
+  // زر «قفل الأقسام» في الرئيسية فقط، على سطر كبسولة الاتصال نفسه
+  // تحت زر الخروج وفي الطرف المقابل لها بالضبط، وقائمته منسدلة فوق المحتوى.
+  const locks = effectiveLocks();
+  const lockHtml = view.name === 'home' ? `<span class="lock-wrap">
+      <button type="button" class="lock-btn" id="lock-sections-btn" aria-haspopup="menu" aria-expanded="${lockMenuOpen}">
+        <span class="lock-btn-icon">${ICONS.lock}</span><span>قفل الأقسام</span><span class="lock-chevron">${ICONS.chevron}</span>
+      </button>
+      ${lockMenuOpen ? `<span class="lock-menu" role="menu">${SECTIONS.map((s) => {
+        const locked = Boolean(locks[s.key]);
+        return `<button type="button" class="lock-item${locked ? ' is-locked' : ''}" role="menuitem" data-lock-section="${s.key}">
+          <span class="lock-item-icon">${locked ? ICONS.unlock : ICONS.lock}</span>
+          <span>${locked ? 'فتح' : 'قفل'} ${s.name}</span>
+          ${locked ? '<span class="lock-item-badge">مغلق</span>' : ''}
+        </button>`;
+      }).join('')}</span>` : ''}
+    </span>` : '';
   bar.innerHTML = `<span class="sync-capsule">${wifiIcon(off)}<span class="sync-text">${esc(text)}</span></span>${
     pending ? `<span class="sync-pending">${pending} بانتظار المزامنة</span>` : ''
   }${
     pending && !syncing
       ? '<button type="button" class="sync-btn" id="sync-now">مزامنة الآن</button>'
       : ''
-  }`;
+  }${lockHtml}`;
   $('#sync-now')?.addEventListener('click', () => syncQueue(true));
+  $('#lock-sections-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    lockMenuOpen = !lockMenuOpen;
+    renderSyncBar();
+  });
+  bar.querySelectorAll('[data-lock-section]').forEach((b) =>
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      lockMenuOpen = false;
+      renderSyncBar();
+      confirmLockToggle(b.dataset.lockSection);
+    }));
+}
+
+// إغلاق قائمة قفل الأقسام بالضغط خارجها أو بزر Escape.
+document.addEventListener('click', (ev) => {
+  if (lockMenuOpen && !ev.target.closest?.('.lock-wrap')) {
+    lockMenuOpen = false;
+    renderSyncBar();
+  }
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && lockMenuOpen) {
+    lockMenuOpen = false;
+    renderSyncBar();
+  }
+});
+
+function pendingOpsForSection(section) {
+  return myOps().filter((o) => {
+    if (o.kind === 'section-lock') return false;
+    if (o.payload?.section === section) return true;
+    const expense = expenses.find((e) => e.id === o.expenseId)
+      || serverExpenses.find((e) => e.id === o.expenseId);
+    return expense?.section === section;
+  }).length;
+}
+
+// قفل بسيط مع تأكيد عند القفل والفتح كما اختار هشام.
+function confirmLockToggle(section) {
+  const locked = isSectionLocked(section);
+  const name = sectionName(section);
+  const pendingInSection = locked ? 0 : pendingOpsForSection(section);
+  openModal(`
+    <h2>${locked ? 'فتح' : 'قفل'} قسم ${name}؟</h2>
+    <p>${locked
+      ? `هل تريد فتح قسم ${name} فعلاً؟ سيرجع تبويبه إلى الشريط السفلي كما كان بكل مصاريفه وبياناته.`
+      : `هل أنهيت فقرة ${name} فعلاً؟ عند قفله سيختفي تبويبه تماماً من الشريط السفلي فلا تدخل إليه ولا تُدخل بيانات فيه بالوهم، وتبقى إحصائياته ظاهرة في الرئيسية وكل بياناته موجودة كما هي حتى تفتحه بنفسك.`}</p>
+    ${pendingInSection ? `<p class="muted">عندك ${pendingInSection} عملية بانتظار المزامنة في هذا القسم، ستُزامن كما هي قبل القفل ولن تضيع.</p>` : ''}
+    <div class="actions">
+      <button type="button" id="lock-cancel">إلغاء</button>
+      <button class="primary" type="button" id="lock-confirm">${locked ? 'إي، افتح القسم' : 'إي، اقفل القسم'}</button>
+    </div>`);
+  $('#lock-cancel').addEventListener('click', closeModal);
+  $('#lock-confirm').addEventListener('click', async () => {
+    try {
+      await enqueueLock(section, !locked);
+      closeModal();
+      setStatus(locked
+        ? `تم فتح قسم ${name} ورجع تبويبه إلى الشريط السفلي${isOnline() ? '' : '، وسيُزامن الفتح عند عودة الإنترنت'}`
+        : `تم قفل قسم ${name} واختفى تبويبه من الشريط السفلي${isOnline() ? '' : '، وسيُزامن القفل عند عودة الإنترنت'}`);
+    } catch (err) {
+      setStatus('تعذر تنفيذ القفل: ' + err.message, true);
+    }
+  });
+}
+
+// القفل والفتح يدخلان طابور المزامنة الدائم نفسه فيُطبقان محلياً فوراً
+// دون اتصال ويُزامنان إلى قاعدة البيانات عند عودة الإنترنت بالترتيب.
+async function enqueueLock(section, locked) {
+  const op = newOp('section-lock', `lock:${section}`, { section, locked });
+  await updateQueue((current) => coalesce(current, op));
+  if (locked && view.name === 'section' && view.section === section) {
+    view = { name: 'home' };
+  }
+  rebuildExpenses();
+  render();
+  renderSyncBar();
+  syncQueue();
 }
 
 async function refreshFromServer() {
@@ -344,6 +446,13 @@ async function refreshFromServer() {
   if (error) throw error;
   serverExpenses = data || [];
   await setMeta(`cache:${user.id}`, serverExpenses);
+  const { data: lockRows, error: lockError } = await supabase
+    .from('house_section_locks')
+    .select('section, locked');
+  if (lockError) throw lockError;
+  serverLocks = {};
+  for (const row of lockRows || []) serverLocks[row.section] = Boolean(row.locked);
+  await setMeta(`locks:${user.id}`, serverLocks);
   rebuildExpenses();
 }
 
@@ -371,6 +480,14 @@ function updateQueue(mutator) {
 
 // إدخال عملية في الطابور الدائم وتطبيقها محلياً فوراً ثم محاولة المزامنة.
 async function enqueue(op, file) {
+  // حارس مركزي: لا عملية جديدة تمس قسماً مقفلاً من أي طريق في الواجهة،
+  // أما العمليات المعلقة السابقة على القفل فهي في الطابور أصلاً وتُزامن كما هي.
+  const targetSection = op.payload?.section
+    || expenses.find((e) => e.id === op.expenseId)?.section
+    || serverExpenses.find((e) => e.id === op.expenseId)?.section;
+  if (targetSection && isSectionLocked(targetSection)) {
+    throw new Error(`قسم ${sectionName(targetSection)} مغلق، افتح قفله من زر قفل الأقسام في الرئيسية أولاً`);
+  }
   if (file && op.fileId) await putFile(op.fileId, file, op.fileName, op.fileType);
   const result = await updateQueue((current) => {
     const existing = current.find((o) => o.expenseId === op.expenseId && o.userId === op.userId);
@@ -411,7 +528,17 @@ async function uploadQueuedInvoice(op) {
 }
 
 async function applyOpToServer(op) {
-  if (op.kind === 'insert') {
+  if (op.kind === 'section-lock') {
+    // upsert على (المستخدم، القسم): إعادة الإرسال لا تكرر الصف أبداً.
+    const { error } = await supabase.from('house_section_locks').upsert({
+      user_id: user.id,
+      section: op.payload.section,
+      locked: Boolean(op.payload.locked),
+      locked_at: op.payload.locked ? new Date().toISOString() : null,
+    }, { onConflict: 'user_id,section' });
+    if (error) throw error;
+    return {};
+  } else if (op.kind === 'insert') {
     const payload = { ...op.payload };
     if (op.fileId) payload.invoice_path = await uploadQueuedInvoice(op);
     // upsert بمعرف العميل نفسه: إعادة الإرسال لا تكرر الصف أبداً.
@@ -499,6 +626,12 @@ async function syncQueueInner(manual = false, { skipProbe = false } = {}) {
       // التطبيق بين الحفظ والحذف أُعيد تطبيق العملية بأمان دون تكرار.
       serverExpenses = mergeAppliedOp(serverExpenses, expenses, op, resultPayload);
       await setMeta(`cache:${user.id}`, serverExpenses);
+      if (op.kind === 'section-lock') {
+        // تثبيت حالة القفل محلياً قبل حذف العملية من الطابور حتى لا
+        // يومض تبويب القسم ظاهراً لحظة بين المزامنة والجلب التالي.
+        serverLocks = { ...serverLocks, [op.payload.section]: Boolean(op.payload.locked) };
+        await setMeta(`locks:${user.id}`, serverLocks);
+      }
       await updateQueue((current) => current.filter((o) => o.opId !== op.opId));
       inFlightOpId = null;
       if (op.fileId) await deleteFile(op.fileId);
@@ -585,6 +718,10 @@ function totalsHtml(t) {
 }
 
 function render() {
+  // قسم مقفل لا يُدخل إليه من أي طريق: إن بقي العرض عليه رجعنا للرئيسية.
+  if (view.name === 'section' && isSectionLocked(view.section)) {
+    view = { name: 'home' };
+  }
   const isHome = view.name === 'home';
   document.body.classList.toggle('home-fixed', isHome);
   $('#main-view').classList.toggle('home-view', isHome);
@@ -592,6 +729,7 @@ function render() {
   if (isHome) renderHome();
   else renderSection(view.section);
   renderBottomNav();
+  renderSyncBar();
   // إن كانت نافذة التفاصيل مفتوحة بوضع العرض حدّثها بالقيم الأحدث
   // (مثل زوال علامة الانتظار بعد المزامنة) دون لمس وضع التعديل.
   if (modalState?.kind === 'details' && modalState.mode === 'view') {
@@ -604,15 +742,18 @@ function render() {
 function renderBottomNav() {
   const nav = $('#bottom-nav');
   if (!nav) return;
+  // القسم المقفل يختفي تبويبه تماماً من الشريط السفلي فقط، ويرجع عند فتح القفل.
+  const locks = effectiveLocks();
   const tabs = [
     { key: 'home', name: 'الرئيسية', icon: ICONS.home, active: view.name === 'home' },
-    ...SECTIONS.map((s) => ({
+    ...SECTIONS.filter((s) => !locks[s.key]).map((s) => ({
       key: s.key,
       name: s.name,
       icon: ICONS[s.key],
       active: view.name === 'section' && view.section === s.key,
     })),
   ];
+  nav.style.gridTemplateColumns = `repeat(${tabs.length}, 1fr)`;
   nav.innerHTML = tabs.map((t) =>
     `<button type="button" class="nav-tab${t.active ? ' active' : ''}" data-nav-tab="${t.key}" aria-current="${t.active ? 'page' : 'false'}">
       <span class="nav-icon">${t.icon}</span>
@@ -652,10 +793,11 @@ function renderHome() {
       const list = expenses.filter((e) => e.section === s.key);
       const t = totals(list);
       const pct = all.grand ? Math.round((t.grand / all.grand) * 100) : 0;
-      return `<article class="card section-card stat-card" aria-label="إحصائيات قسم ${s.name}">
+      const locked = isSectionLocked(s.key);
+      return `<article class="card section-card stat-card" aria-label="إحصائيات قسم ${s.name}${locked ? ' المغلق' : ''}">
         <div class="row">
           <span class="sec-icon">${ICONS[s.key]}</span>
-          <span class="sec-titles"><span class="name">${s.name}</span><span class="sub">${s.sub}</span></span>
+          <span class="sec-titles"><span class="name">${s.name}${locked ? `<span class="locked-badge">${ICONS.lock}مغلق</span>` : ''}</span><span class="sub">${s.sub}</span></span>
           <span class="sec-sum"><span class="sum">${fmt(t.grand)}</span><small>دينار · ${pct}% من الكلي</small></span>
         </div>
         <div class="bar"><i style="width:${pct}%"></i></div>
@@ -911,7 +1053,10 @@ function openEdit(e) {
     <h2>تعديل المصروف</h2>
     <form id="edit-form">
       <label>القسم
-        <select id="e-section">${SECTIONS.map((s) => `<option value="${s.key}" ${s.key === e.section ? 'selected' : ''}>${s.name}</option>`).join('')}</select>
+        <select id="e-section">${SECTIONS.map((s) => {
+          const lockedElsewhere = isSectionLocked(s.key) && s.key !== e.section;
+          return `<option value="${s.key}" ${s.key === e.section ? 'selected' : ''} ${lockedElsewhere ? 'disabled' : ''}>${s.name}${lockedElsewhere ? ' (مغلق)' : ''}</option>`;
+        }).join('')}</select>
       </label>
       ${typeRowHtml(editType, 'edit')}
       <label>المبلغ (دينار)<span class="voice-field"><input id="e-amount" type="text" inputmode="decimal" autocomplete="off" value="${formatAmountInput(e.amount)}" required>${micBtnHtml('e-amount', 'amount', 'للمبلغ')}</span></label>
@@ -1070,6 +1215,7 @@ async function showApp(sessionUser, isAuthenticated = true) {
   try {
     queue = await loadQueue();
     serverExpenses = (await getMeta(`cache:${user.id}`)) || [];
+    serverLocks = (await getMeta(`locks:${user.id}`)) || {};
     await setMeta('lastUserId', user.id);
     rebuildExpenses();
     render();
@@ -1092,6 +1238,8 @@ function showLogin() {
   authenticated = false;
   expenses = [];
   serverExpenses = [];
+  serverLocks = {};
+  lockMenuOpen = false;
   document.body.classList.remove('home-fixed');
   $('#main-view').hidden = true;
   $('#login-view').hidden = false;
@@ -1124,6 +1272,7 @@ $('#logout-btn').addEventListener('click', async () => {
   await supabase.auth.signOut().catch(() => {});
   if (uid) {
     await setMeta(`cache:${uid}`, null);
+    await setMeta(`locks:${uid}`, null);
     await setMeta('lastUserId', null);
   }
   showLogin();
