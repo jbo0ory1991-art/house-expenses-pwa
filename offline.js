@@ -33,19 +33,6 @@ export function applyOps(serverExpenses, ops) {
     String(b.created_at || '').localeCompare(String(a.created_at || '')));
 }
 
-// حالة قفل الأقسام كما تظهر للمستخدم: حالة الخادم مدمجة مع عمليات قفل/فتح
-// معلقة في الطابور بالترتيب، فيُطبق القفل أو الفتح محلياً فوراً دون اتصال
-// ويُزامن عند عودة الإنترنت. آخر عملية على القسم هي الحاسمة.
-export function applyLockOps(serverLocks, ops) {
-  const locks = { ...(serverLocks || {}) };
-  for (const op of ops || []) {
-    if (op.kind === 'section-lock' && op.payload?.section) {
-      locks[op.payload.section] = Boolean(op.payload.locked);
-    }
-  }
-  return locks;
-}
-
 // دمج عملية جديدة في الطابور دون تناقض. يعيد الطابور الجديد ومعرفات ملفات لم تعد لازمة.
 export function coalesce(queue, op) {
   const removeFileIds = [];
@@ -66,19 +53,6 @@ export function coalesce(queue, op) {
     target.fileType = source.fileType;
     target.fileExt = source.fileExt;
   };
-
-  if (op.kind === 'section-lock') {
-    // قفل ثم فتح قبل المزامنة (أو العكس): تبقى عملية واحدة بأحدث حالة
-    // وفي موضعها الأصلي بعد العمليات المعلقة السابقة على القسم، فتلك
-    // العمليات تُزامن كما هي ولا تضيع ولا تُرفض بسبب القفل.
-    if (existing && existing.kind === 'section-lock') {
-      existing.payload = { ...op.payload };
-      existing.createdAt = op.createdAt;
-      return { queue: ops, removeFileIds };
-    }
-    ops.push(op);
-    return { queue: ops, removeFileIds };
-  }
 
   if (!existing) {
     if (op.kind === 'update' && op.invoiceDelete && !op.oldInvoicePath) {
@@ -145,8 +119,6 @@ export function coalesce(queue, op) {
 // العملية المعلقة ووصول جلب الخادم التالي.
 export function mergeAppliedOp(serverExpenses, displayedExpenses, op, resultPayload = {}) {
   const server = serverExpenses || [];
-  // عملية قفل قسم لا تمس قائمة المصاريف.
-  if (op.kind === 'section-lock') return server;
   if (op.kind === 'delete') return server.filter((e) => e.id !== op.expenseId);
   const displayed = (displayedExpenses || []).find((e) => e.id === op.expenseId);
   const existing = server.find((e) => e.id === op.expenseId);
@@ -262,7 +234,11 @@ function tx(store, mode, run) {
 
 export async function loadQueue() {
   const all = await tx('queue', 'readonly', (s) => s.getAll());
-  return (all || []).sort((a, b) => a.seq - b.seq);
+  // تجاهل أي عملية غير معروفة بقيت في طابور الجهاز من نسخة أقدم،
+  // حتى لا تعلق المزامنة أو تظهر كعملية منتظرة بلا معنى.
+  return (all || [])
+    .filter((op) => ['insert', 'update', 'delete'].includes(op.kind))
+    .sort((a, b) => a.seq - b.seq);
 }
 
 // إعادة كتابة الطابور كاملاً (صغير الحجم) مع الحفاظ على الترتيب.
