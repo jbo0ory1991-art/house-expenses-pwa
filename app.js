@@ -5,6 +5,7 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const BUCKET = 'house-invoices';
 
 const ICONS = {
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3.5 11 12 3.5 20.5 11"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg>',
   cube: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.5 21 7.5v9l-9 5-9-5v-9l9-5Z"/><path d="M3 7.5 12 12.5l9-5M12 12.5v9"/></svg>',
   structure: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 12h16M12 4v16"/></svg>',
   finishing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="13" height="5" rx="1"/><path d="M16 6.5h3.5v5H12v3"/><rect x="10.5" y="14.5" width="3" height="6" rx="1"/></svg>',
@@ -77,7 +78,11 @@ function totalsHtml(t) {
 }
 
 function render() {
-  if (view.name === 'home') renderHome();
+  const isHome = view.name === 'home';
+  document.body.classList.toggle('home-fixed', isHome);
+  $('#main-view').classList.toggle('home-view', isHome);
+  $('#content').classList.toggle('home-content', isHome);
+  if (isHome) renderHome();
   else renderSection(view.section);
   renderBottomNav();
 }
@@ -85,16 +90,25 @@ function render() {
 function renderBottomNav() {
   const nav = $('#bottom-nav');
   if (!nav) return;
-  nav.innerHTML = SECTIONS.map((s) => {
-    const active = view.name === 'section' && view.section === s.key;
-    return `<button type="button" class="nav-tab${active ? ' active' : ''}" data-nav-section="${s.key}" aria-current="${active ? 'page' : 'false'}">
-      <span class="nav-icon">${ICONS[s.key]}</span>
-      <span class="nav-label">${s.name}</span>
-    </button>`;
-  }).join('');
-  nav.querySelectorAll('[data-nav-section]').forEach((b) =>
+  const tabs = [
+    { key: 'home', name: 'الرئيسية', icon: ICONS.home, active: view.name === 'home' },
+    ...SECTIONS.map((s) => ({
+      key: s.key,
+      name: s.name,
+      icon: ICONS[s.key],
+      active: view.name === 'section' && view.section === s.key,
+    })),
+  ];
+  nav.innerHTML = tabs.map((t) =>
+    `<button type="button" class="nav-tab${t.active ? ' active' : ''}" data-nav-tab="${t.key}" aria-current="${t.active ? 'page' : 'false'}">
+      <span class="nav-icon">${t.icon}</span>
+      <span class="nav-label">${t.name}</span>
+    </button>`).join('');
+  nav.querySelectorAll('[data-nav-tab]').forEach((b) =>
     b.addEventListener('click', () => {
-      view = { name: 'section', section: b.dataset.navSection };
+      view = b.dataset.navTab === 'home'
+        ? { name: 'home' }
+        : { name: 'section', section: b.dataset.navTab };
       filterType = 'all';
       searchText = '';
       formType = 'materials';
@@ -118,13 +132,13 @@ function renderHome() {
     </section>
     <div class="home-head">
       <h2>إحصائيات الأقسام</h2>
-      <p>إجماليات كل قسم ونسبته من الكلي. للتنقل بين الأقسام استخدم الشريط السفلي.</p>
+      <p>إجماليات كل قسم ونسبته من الكلي.</p>
     </div>
     ${SECTIONS.map((s) => {
       const list = expenses.filter((e) => e.section === s.key);
       const t = totals(list);
       const pct = all.grand ? Math.round((t.grand / all.grand) * 100) : 0;
-      return `<article class="card section-card">
+      return `<article class="card section-card stat-card" aria-label="إحصائيات قسم ${s.name}">
         <div class="row">
           <span class="sec-icon">${ICONS[s.key]}</span>
           <span class="sec-titles"><span class="name">${s.name}</span><span class="sub">${s.sub}</span></span>
@@ -161,7 +175,6 @@ function renderSection(section) {
 
   $('#content').innerHTML = `
     <div class="back-row">
-      <button class="ghost" id="back-btn" type="button">→ الرئيسية · الإحصائيات</button>
       <h2>قسم ${sectionName(section)}</h2>
     </div>
     <section class="card">
@@ -184,7 +197,6 @@ function renderSection(section) {
       ${shown.length ? shown.map(expenseHtml).join('') : '<div class="empty">لا توجد مصاريف مطابقة</div>'}
     </section>`;
 
-  $('#back-btn').addEventListener('click', () => { view = { name: 'home' }; render(); });
   $('#pdf-section').addEventListener('click', () => exportPdf(`تقرير قسم ${sectionName(section)}`, shown));
   $('#open-add').addEventListener('click', () => openAddModal(section));
   $('#search').addEventListener('input', (e) => { searchText = e.target.value.trim(); const pos = e.target.selectionStart; renderSection(section); const s = $('#search'); s.focus(); s.setSelectionRange(pos, pos); });
@@ -486,6 +498,7 @@ async function showApp(sessionUser) {
 function showLogin() {
   user = null;
   expenses = [];
+  document.body.classList.remove('home-fixed');
   $('#main-view').hidden = true;
   $('#login-view').hidden = false;
 }
