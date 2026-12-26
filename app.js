@@ -24,6 +24,7 @@ const ICONS = {
   lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/><circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"/></svg>',
   unlock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.9-.9"/><circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9.5 6 6 6-6"/></svg>',
+  warning: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20.5H2L12 3.5Z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.4" r="0.6" fill="currentColor" stroke="none"/></svg>',
 };
 
 const SECTIONS = [
@@ -1013,16 +1014,16 @@ function showTypeWarning({ amount, description, note, section, chosen, suggested
   const back = document.createElement('div');
   back.className = 'warn-back';
   back.innerHTML = `<div class="warn-modal" role="alertdialog" aria-modal="true" aria-label="تنبيه اشتباه بخطأ النوع">
-    <div class="warn-head"><span class="exp-icon">${ICONS[chosen] || ''}</span>
-      <div><h2>انتبه يا هشام</h2>
-      <p>الوصف يشبه <b>${typeName(suggested)}</b> وأنت مختار <b>${typeName(chosen)}</b>، هل هذا مقصود؟</p></div>
+    <div class="warn-head"><span class="exp-icon warn-icon">${ICONS.warning}</span>
+      <div><h2 class="warn-title">انتبه يا هشام!</h2>
+      <p>الوصف يشبه <b class="warn-suggested">${typeName(suggested)}</b> وأنت مختار <b class="warn-chosen">${typeName(chosen)}</b>، هل هذا مقصود؟</p></div>
     </div>
     <div class="detail-rows">
       <div class="detail-row"><span class="detail-label">الوصف</span><span class="detail-value">${esc(description)}</span></div>
       ${note ? `<div class="detail-row"><span class="detail-label">الملاحظة</span><span class="detail-value">${esc(note)}</span></div>` : ''}
       <div class="detail-row"><span class="detail-label">المبلغ</span><span class="detail-value">${fmt(amount)} دينار</span></div>
       <div class="detail-row"><span class="detail-label">القسم</span><span class="detail-value">${sectionName(section)}</span></div>
-      <div class="detail-row"><span class="detail-label">النوع المختار</span><span class="detail-value">${typeName(chosen)}</span></div>
+      <div class="detail-row"><span class="detail-label">النوع المختار</span><span class="detail-value warn-chosen">${typeName(chosen)}</span></div>
     </div>
     <div class="warn-actions">
       <button type="button" class="primary" id="warn-switch">بدّل إلى ${typeName(suggested)} واحفظ</button>
