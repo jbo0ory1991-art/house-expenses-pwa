@@ -114,13 +114,61 @@ export function coalesce(queue, op) {
   return { queue: ops, removeFileIds };
 }
 
+// بعد نجاح عملية على الخادم تُدمج نتيجتها في نسخة الخادم المحلية قبل حذفها
+// من الطابور، حتى لا يختفي المصروف من القائمة والإجماليات لحظة بين حذف
+// العملية المعلقة ووصول جلب الخادم التالي.
+export function mergeAppliedOp(serverExpenses, displayedExpenses, op, resultPayload = {}) {
+  const server = serverExpenses || [];
+  if (op.kind === 'delete') return server.filter((e) => e.id !== op.expenseId);
+  const displayed = (displayedExpenses || []).find((e) => e.id === op.expenseId);
+  const existing = server.find((e) => e.id === op.expenseId);
+  // تعديل لصف لا نملك نسخته الكاملة محلياً: نترك الجلب التالي يجلبه بدل
+  // إدخال صف ناقص يفسد الإجماليات.
+  if (!displayed && !existing && op.kind !== 'insert') return server;
+  const base = { ...(existing || {}), ...(displayed || {}) };
+  delete base._pending;
+  delete base._pendingFile;
+  const merged = { ...base, ...resultPayload, id: op.expenseId };
+  if (merged.invoice_path === 'pending') merged.invoice_path = resultPayload.invoice_path || null;
+  return [merged, ...server.filter((e) => e.id !== op.expenseId)].sort((a, b) =>
+    String(b.expense_date).localeCompare(String(a.expense_date)) ||
+    String(b.created_at || '').localeCompare(String(a.created_at || '')));
+}
+
 const DB_NAME = 'house-expenses-offline';
 const DB_VERSION = 1;
 let dbPromise = null;
+let dbInstance = null;
+
+// المتصفح قد يغلق اتصال IndexedDB من تلقاء نفسه (تحديث service worker،
+// ضغط ذاكرة، إغلاق من تبويب آخر) فيصبح الاتصال المحفوظ ميتاً ويفشل أول
+// حفظ بعده بخطأ مثل «The database connection is closing». نميّز هذا الخطأ
+// لنعيد فتح القاعدة ونعيد المحاولة مرة واحدة بأمان: كل عملياتنا idempotent
+// (إعادة كتابة الطابور نفسه، put/delete بمعرف ثابت) فلا تكرار ولا فقدان.
+export function isClosedDbError(error) {
+  if (!error) return false;
+  const name = String(error.name || '');
+  const message = String(error.message || error).toLowerCase();
+  return name === 'InvalidStateError'
+    || message.includes('database connection is closing')
+    || message.includes('database connection is closed')
+    || message.includes('connection is closing')
+    || message.includes('connection to indexed database server lost')
+    || message.includes('database is closed')
+    || message.includes('the database connection is closing');
+}
+
+function invalidateDb(db) {
+  // لا نمس اتصالاً أحدث فتحه طلب آخر أثناء معالجة خطأ الاتصال القديم.
+  if (db && dbInstance && dbInstance !== db) return;
+  try { (db || dbInstance)?.close(); } catch { /* مغلق أصلاً */ }
+  dbInstance = null;
+  dbPromise = null;
+}
 
 function openDb() {
   if (!dbPromise) {
-    dbPromise = new Promise((resolve, reject) => {
+    const promise = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
@@ -128,20 +176,59 @@ function openDb() {
         if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        dbInstance = db;
+        // إغلاق من المتصفح أو طلب نسخة أحدث من تبويب آخر: ننسى الاتصال
+        // فوراً حتى يعيد الطلب التالي فتح القاعدة بدل استخدام نسخة ميتة.
+        db.onclose = () => {
+          if (dbInstance === db) { dbInstance = null; if (dbPromise === promise) dbPromise = null; }
+        };
+        db.onversionchange = () => {
+          try { db.close(); } catch { /* مغلق أصلاً */ }
+          if (dbInstance === db) { dbInstance = null; if (dbPromise === promise) dbPromise = null; }
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        // لا نحتفظ بوعد مرفوض يسمم كل محاولة لاحقة.
+        if (dbPromise === promise) dbPromise = null;
+        reject(req.error);
+      };
     });
+    dbPromise = promise;
   }
   return dbPromise;
 }
 
+// تنفيذ عملية على القاعدة مع إعادة فتح وإعادة محاولة واحدة عند اتصال مغلق.
+export async function withDbRetry(run) {
+  let db = null;
+  try {
+    db = await openDb();
+    return await run(db);
+  } catch (err) {
+    if (!isClosedDbError(err)) throw err;
+    invalidateDb(db);
+    const fresh = await openDb();
+    return run(fresh);
+  }
+}
+
 function tx(store, mode, run) {
-  return openDb().then((db) => new Promise((resolve, reject) => {
-    const transaction = db.transaction(store, mode);
-    const request = run(transaction.objectStore(store));
+  return withDbRetry((db) => new Promise((resolve, reject) => {
+    let transaction;
+    let request;
+    try {
+      transaction = db.transaction(store, mode);
+      request = run(transaction.objectStore(store));
+    } catch (err) {
+      reject(err);
+      return;
+    }
     transaction.oncomplete = () => resolve(request?.result);
-    transaction.onerror = () => reject(transaction.error);
-    transaction.onabort = () => reject(transaction.error);
+    transaction.onerror = () => reject(transaction.error || request?.error || new Error('IndexedDB transaction failed'));
+    transaction.onabort = () => reject(transaction.error || request?.error || new Error('IndexedDB transaction aborted'));
   }));
 }
 
@@ -151,20 +238,27 @@ export async function loadQueue() {
 }
 
 // إعادة كتابة الطابور كاملاً (صغير الحجم) مع الحفاظ على الترتيب.
+// المعاملة ذرية وإعادة كتابة الطابور نفسه idempotent، فإعادة المحاولة بعد
+// اتصال مغلق آمنة ولا تكرر العمليات.
 export async function saveQueue(ops) {
-  const db = await openDb();
-  await new Promise((resolve, reject) => {
-    const transaction = db.transaction('queue', 'readwrite');
-    const store = transaction.objectStore('queue');
-    store.clear();
-    for (const op of ops) {
-      const { seq, ...rest } = op;
-      store.add(rest);
+  await withDbRetry((db) => new Promise((resolve, reject) => {
+    let transaction;
+    try {
+      transaction = db.transaction('queue', 'readwrite');
+      const store = transaction.objectStore('queue');
+      store.clear();
+      for (const op of ops) {
+        const { seq, ...rest } = op;
+        store.add(rest);
+      }
+    } catch (err) {
+      reject(err);
+      return;
     }
     transaction.oncomplete = resolve;
-    transaction.onerror = () => reject(transaction.error);
-    transaction.onabort = () => reject(transaction.error);
-  });
+    transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed'));
+    transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction aborted'));
+  }));
   return loadQueue();
 }
 

@@ -1,6 +1,6 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 import {
-  applyOps, coalesce, loadQueue, saveQueue,
+  applyOps, coalesce, loadQueue, saveQueue, mergeAppliedOp,
   putFile, getFile, deleteFile, getMeta, setMeta,
   probeConnectivity, isNetworkFailure, shouldProbeNow,
 } from './offline.js';
@@ -41,6 +41,8 @@ let user = null;
 let expenses = [];
 let serverExpenses = [];
 let queue = [];
+let queueWriteChain = Promise.resolve();
+let inFlightOpId = null;
 let syncing = false;
 let syncError = '';
 let authenticated = false;
@@ -202,11 +204,31 @@ function invoiceMeta(file) {
   return { fileId: crypto.randomUUID(), fileName: file.name, fileType: file.type || '', fileExt: ext };
 }
 
+// كتابات الطابور متسلسلة حتى لا تمسح كتابة قديمة عملية أحدث أُدخلت
+// أثناء مزامنة جارية، وكل تعديل يُحسب من أحدث حالة للطابور وقت تنفيذه.
+function updateQueue(mutator) {
+  const task = queueWriteChain.then(async () => {
+    const result = mutator(queue);
+    const next = Array.isArray(result) ? result : result.queue;
+    queue = await saveQueue(next);
+    return result;
+  });
+  queueWriteChain = task.catch(() => {});
+  return task;
+}
+
 // إدخال عملية في الطابور الدائم وتطبيقها محلياً فوراً ثم محاولة المزامنة.
 async function enqueue(op, file) {
   if (file && op.fileId) await putFile(op.fileId, file, op.fileName, op.fileType);
-  const result = coalesce(queue, op);
-  queue = await saveQueue(result.queue);
+  const result = await updateQueue((current) => {
+    const existing = current.find((o) => o.expenseId === op.expenseId && o.userId === op.userId);
+    // عملية تُزامن الآن لا تُدمج فيها عملية جديدة حتى لا تُحذف معها بعد
+    // نجاحها؛ تُلحق بعدها وتُزامن تالياً بالترتيب.
+    if (existing && existing.opId === inFlightOpId) {
+      return { queue: [...current, op], removeFileIds: [] };
+    }
+    return coalesce(current, op);
+  });
   for (const id of result.removeFileIds) await deleteFile(id);
   rebuildExpenses();
   renderSyncBar();
@@ -243,6 +265,7 @@ async function applyOpToServer(op) {
     // upsert بمعرف العميل نفسه: إعادة الإرسال لا تكرر الصف أبداً.
     const { error } = await supabase.from('house_expenses').upsert(payload, { onConflict: 'id' });
     if (error) throw error;
+    return payload;
   } else if (op.kind === 'update') {
     const payload = { ...op.payload };
     let newPath = null;
@@ -257,11 +280,14 @@ async function applyOpToServer(op) {
     if (op.oldInvoicePath && op.oldInvoicePath !== newPath) {
       await supabase.storage.from(BUCKET).remove([op.oldInvoicePath]);
     }
+    return payload;
   } else if (op.kind === 'delete') {
     if (op.oldInvoicePath) await supabase.storage.from(BUCKET).remove([op.oldInvoicePath]);
     const { error } = await supabase.from('house_expenses').delete().eq('id', op.expenseId);
     if (error) throw error;
+    return {};
   }
+  return {};
 }
 
 function scheduleRetry() {
@@ -273,8 +299,8 @@ function scheduleRetry() {
   }, retryDelay);
 }
 
-async function syncQueue(manual = false, { skipProbe = false } = {}) {
-  if (!user || syncing) return;
+async function syncQueueInner(manual = false, { skipProbe = false } = {}) {
+  if (!user) return;
   if (!skipProbe) {
     const reachable = await verifyConnectivity({ force: manual, syncAfter: false });
     if (!reachable) {
@@ -299,6 +325,7 @@ async function syncQueue(manual = false, { skipProbe = false } = {}) {
   if (!pendingCount()) {
     try {
       await refreshFromServer();
+      syncError = '';
       setConnectivity('online');
       render();
     } catch (err) {
@@ -307,14 +334,21 @@ async function syncQueue(manual = false, { skipProbe = false } = {}) {
     renderSyncBar();
     return;
   }
-  syncing = true;
   syncError = '';
   renderSyncBar();
   try {
     while (pendingCount()) {
       const op = myOps()[0];
-      await applyOpToServer(op);
-      queue = await saveQueue(queue.filter((o) => o.opId !== op.opId));
+      inFlightOpId = op.opId;
+      const resultPayload = await applyOpToServer(op);
+      // ندمج النتيجة في نسخة الخادم المحلية ونحفظها قبل حذف العملية من
+      // الطابور، فيبقى المصروف ظاهراً في القائمة والإجماليات بلا وميض
+      // فراغ بين زوال علامة الانتظار ووصول جلب الخادم التالي. إن انقطع
+      // التطبيق بين الحفظ والحذف أُعيد تطبيق العملية بأمان دون تكرار.
+      serverExpenses = mergeAppliedOp(serverExpenses, expenses, op, resultPayload);
+      await setMeta(`cache:${user.id}`, serverExpenses);
+      await updateQueue((current) => current.filter((o) => o.opId !== op.opId));
+      inFlightOpId = null;
       if (op.fileId) await deleteFile(op.fileId);
       retryDelay = 5000;
       rebuildExpenses();
@@ -323,6 +357,7 @@ async function syncQueue(manual = false, { skipProbe = false } = {}) {
     }
     if (!pendingCount()) {
       await refreshFromServer();
+      syncError = '';
       setConnectivity('online');
       render();
       setStatus('تمت المزامنة، كل شيء مثبت في قاعدة البيانات');
@@ -337,8 +372,25 @@ async function syncQueue(manual = false, { skipProbe = false } = {}) {
     }
     scheduleRetry();
   } finally {
+    inFlightOpId = null;
+    renderSyncBar();
+  }
+}
+
+// قفل واحد للمزامنة من بدايتها حتى نهايتها حتى لا تتزامن نسختان معاً،
+// وإن أُدخلت عملية جديدة أثناء مزامنة جارية انطلقت مزامنتها فور انتهائها
+// بدل انتظار دورة التحقق التالية.
+async function syncQueue(manual = false, options = {}) {
+  if (!user || syncing) return;
+  syncing = true;
+  try {
+    await syncQueueInner(manual, options);
+  } finally {
     syncing = false;
     renderSyncBar();
+    if (pendingCount() && isOnline() && !syncError) {
+      setTimeout(() => syncQueue(false, { skipProbe: true }), 0);
+    }
   }
 }
 
