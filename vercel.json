@@ -21,5 +21,6 @@
     }
   ],
   "buildCommand": "base64 -d icons/icon-192.png.b64 > icons/icon-192.png && base64 -d icons/icon-512.png.b64 > icons/icon-512.png",
-  "installCommand": ""
+  "installCommand": "",
+  "outputDirectory": "."
 }
