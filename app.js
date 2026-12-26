@@ -4,6 +4,7 @@ import {
   putFile, getFile, deleteFile, getMeta, setMeta,
   probeConnectivity, isNetworkFailure, shouldProbeNow,
 } from './offline.js';
+import { parseIraqiAmount } from './voice.js';
 
 // مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
@@ -18,6 +19,7 @@ const ICONS = {
   materials: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 9.5 8 7l5 2.5L8 12 3 9.5Z"/><path d="M3 9.5V15l5 2.5V12M13 9.5V15l-5 2.5M11 15.5l5-2.5 5 2.5-5 2.5-5-2.5Z"/><path d="M11 15.5V20l5 2 5-2v-4.5M21 15.5l-5 2.5"/></svg>',
   labor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 16v-2.5A7 7 0 0 1 10 6.7V5h4v1.7a7 7 0 0 1 5 6.8V16"/><path d="M3 19h18M5 16h14v3H5z"/></svg>',
   machinery: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 6h11v10h-11zM13.5 10h4l3.5 3.5V16h-7.5"/><circle cx="6.5" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/><path d="M8.3 18h6.9M2.5 16v2h2.2M18.8 18h2.7v-2"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>',
 };
 
 const SECTIONS = [
@@ -71,6 +73,114 @@ function setStatus(msg, isError = false) {
   const el = $('#status');
   el.textContent = msg || '';
   el.classList.toggle('err', isError);
+}
+
+// الإدخال الصوتي باللهجة العراقية: أيقونة مايكروفون صغيرة داخل الحقل على اليسار،
+// والتعرف الصوتي من المتصفح بلغة ar-IQ. المبلغ يتحول إلى رقم، والوصف والملاحظة نصاً.
+let activeRecognition = null;
+let activeMicBtn = null;
+
+const micBtnHtml = (targetId, kind, label) =>
+  `<button type="button" class="mic-btn" data-voice-target="${targetId}" data-voice-kind="${kind}" aria-label="إدخال صوتي ${label}" title="إدخال صوتي بالعراقي">${ICONS.mic}</button>`;
+
+function stopVoice() {
+  if (activeRecognition) {
+    const rec = activeRecognition;
+    activeRecognition = null;
+    try { rec.stop(); } catch { /* توقف أصلاً */ }
+  }
+  if (activeMicBtn) {
+    activeMicBtn.classList.remove('listening');
+    activeMicBtn = null;
+  }
+}
+
+function bindVoiceButtons(statusId) {
+  const statusEl = () => document.getElementById(statusId);
+  const say = (msg) => { const el = statusEl(); if (el) el.textContent = msg || ''; };
+
+  document.querySelectorAll('[data-voice-target]').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      // الضغط ثانية على الأيقونة نفسها يوقف الاستماع.
+      if (activeMicBtn === btn) { stopVoice(); say(''); return; }
+      stopVoice();
+
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Recognition) {
+        say('متصفح هذا الهاتف لا يدعم الإدخال الصوتي، اكتب يدوياً كما هو.');
+        return;
+      }
+      // التعرف الصوتي في المتصفح يحتاج إنترنت فعلياً، فلا نفشل صامتاً دون اتصال.
+      if (!isOnline()) await verifyConnectivity({ force: true, syncAfter: false });
+      if (!isOnline()) {
+        say('الإدخال الصوتي يحتاج إنترنت، وأنت غير متصل الآن. اكتب يدوياً وسيُحفظ المصروف في الطابور كما هو.');
+        return;
+      }
+
+      const input = document.getElementById(btn.dataset.voiceTarget);
+      if (!input) return;
+      const kind = btn.dataset.voiceKind;
+      const rec = new Recognition();
+      rec.lang = 'ar-IQ';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      activeRecognition = rec;
+      activeMicBtn = btn;
+      btn.classList.add('listening');
+      say('جارٍ الاستماع… تكلم الآن بالعراقي');
+
+      let finalText = '';
+      rec.onresult = (event) => {
+        let interim = '';
+        for (const result of event.results) {
+          if (result.isFinal) finalText += result[0].transcript;
+          else interim += result[0].transcript;
+        }
+        const heard = (finalText + interim).trim();
+        if (heard) say('جارٍ الاستماع… ' + heard);
+      };
+      rec.onerror = (event) => {
+        if (event.error === 'aborted') return;
+        const messages = {
+          'not-allowed': 'لم يُسمح بالمايكروفون. اسمح به من إعدادات المتصفح ثم جرّب مرة أخرى، أو اكتب يدوياً.',
+          'service-not-allowed': 'خدمة التعرف الصوتي غير مسموحة في هذا المتصفح، اكتب يدوياً كما هو.',
+          'no-speech': 'لم أسمع كلاماً، اضغط المايكروفون وتكلم مرة أخرى.',
+          'audio-capture': 'تعذر الوصول إلى المايكروفون في هذا الهاتف، اكتب يدوياً كما هو.',
+          'network': 'الإدخال الصوتي يحتاج إنترنت، تحقق من الاتصال أو اكتب يدوياً.',
+        };
+        say(messages[event.error] || 'تعذر الإدخال الصوتي، اكتب يدوياً كما هو.');
+      };
+      rec.onend = () => {
+        const wasActive = activeRecognition === rec;
+        if (wasActive) stopVoice();
+        const heard = finalText.trim();
+        if (!heard) return;
+        if (kind === 'amount') {
+          const amount = parseIraqiAmount(heard);
+          if (amount === null) {
+            say(`سمعت «${heard}» ولم أفهم منه مبلغاً، جرّب مرة أخرى أو اكتبه يدوياً.`);
+            return;
+          }
+          input.value = amount;
+          say(`سمعت «${heard}» وكتبت المبلغ ${fmt(amount)} دينار.`);
+        } else {
+          input.value = input.value.trim() ? input.value.trim() + ' ' + heard : heard;
+          say('تمت كتابة ما قلته في الحقل.');
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      };
+      try {
+        rec.start();
+      } catch {
+        stopVoice();
+        say('تعذر بدء الإدخال الصوتي، اكتب يدوياً كما هو.');
+      }
+    });
+  });
 }
 
 function totals(list) {
@@ -581,17 +691,18 @@ function openAddModal(section) {
     <form id="add-form">
       ${typeRowHtml(formType, 'form')}
       <label>المبلغ (دينار)
-        <input id="f-amount" type="number" inputmode="numeric" min="1" step="any" required placeholder="0">
+        <span class="voice-field"><input id="f-amount" type="number" inputmode="numeric" min="1" step="any" required placeholder="0">${micBtnHtml('f-amount', 'amount', 'للمبلغ')}</span>
       </label>
       ${quickHtml('form')}
       <label>الوصف
-        <input id="f-desc" list="desc-suggestions" required placeholder="مثال: بلوك 2000 بلوكة">
+        <span class="voice-field"><input id="f-desc" list="desc-suggestions" required placeholder="مثال: بلوك 2000 بلوكة">${micBtnHtml('f-desc', 'text', 'للوصف')}</span>
         <datalist id="desc-suggestions">${suggestionsFor(formType).map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
       </label>
       <div class="two">
         <label>التاريخ<input id="f-date" type="date" lang="en-GB" value="${today()}" required></label>
-        <label>ملاحظة<input id="f-note" placeholder="اختيارية"></label>
+        <label>ملاحظة<span class="voice-field"><input id="f-note" placeholder="اختيارية">${micBtnHtml('f-note', 'text', 'للملاحظة')}</span></label>
       </div>
+      <p class="voice-status" id="f-voice-status" role="status"></p>
       <p class="muted" id="f-invoice-name"></p>
       <p class="error" id="add-error" role="alert"></p>
       <div class="actions">
@@ -612,6 +723,7 @@ function openAddModal(section) {
     $('#f-invoice-name').textContent = e.target.files[0] ? `الفاتورة: ${e.target.files[0].name}` : '';
   });
   $('#add-cancel').addEventListener('click', closeModal);
+  bindVoiceButtons('f-voice-status');
   $('#add-form').addEventListener('submit', (e) => { e.preventDefault(); addExpense(section); });
   $('#f-amount').focus();
 }
@@ -747,7 +859,7 @@ function openModal(html, keepState = false) {
   $('#modal-back').addEventListener('click', (e) => { if (e.target.id === 'modal-back') closeModal(); });
   $('#modal-back').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 }
-function closeModal() { modalState = null; $('#modal-root').innerHTML = ''; }
+function closeModal() { stopVoice(); modalState = null; $('#modal-root').innerHTML = ''; }
 
 function openEdit(e) {
   if (!e) return;
@@ -760,13 +872,14 @@ function openEdit(e) {
         <select id="e-section">${SECTIONS.map((s) => `<option value="${s.key}" ${s.key === e.section ? 'selected' : ''}>${s.name}</option>`).join('')}</select>
       </label>
       ${typeRowHtml(editType, 'edit')}
-      <label>المبلغ (دينار)<input id="e-amount" type="number" inputmode="numeric" min="1" step="any" value="${e.amount}" required></label>
+      <label>المبلغ (دينار)<span class="voice-field"><input id="e-amount" type="number" inputmode="numeric" min="1" step="any" value="${e.amount}" required>${micBtnHtml('e-amount', 'amount', 'للمبلغ')}</span></label>
       ${quickHtml('edit')}
-      <label>الوصف<input id="e-desc" value="${esc(e.description)}" required></label>
+      <label>الوصف<span class="voice-field"><input id="e-desc" value="${esc(e.description)}" required>${micBtnHtml('e-desc', 'text', 'للوصف')}</span></label>
       <div class="two">
         <label>التاريخ<input id="e-date" type="date" lang="en-GB" value="${esc(e.expense_date)}" required></label>
-        <label>ملاحظة<input id="e-note" value="${esc(e.note || '')}"></label>
+        <label>ملاحظة<span class="voice-field"><input id="e-note" value="${esc(e.note || '')}">${micBtnHtml('e-note', 'text', 'للملاحظة')}</span></label>
       </div>
+      <p class="voice-status" id="e-voice-status" role="status"></p>
       <label>${e.invoice_path ? 'استبدال الفاتورة' : 'إرفاق فاتورة'}
         <input id="e-invoice" type="file" accept="image/*,application/pdf">
       </label>
@@ -780,6 +893,7 @@ function openEdit(e) {
     b.addEventListener('click', () => { editType = b.dataset.editType; document.querySelectorAll('[data-edit-type]').forEach((x) => x.classList.toggle('active', x === b)); }));
   document.querySelectorAll('[data-edit-quick]').forEach((b) =>
     b.addEventListener('click', () => { const input = $('#e-amount'); input.value = (Number(input.value) || 0) + Number(b.dataset.editQuick); }));
+  bindVoiceButtons('e-voice-status');
   $('#e-cancel').addEventListener('click', () => openDetails(expenses.find((x) => x.id === e.id) || e));
   $('#edit-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();

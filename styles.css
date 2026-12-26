@@ -208,3 +208,14 @@ body.home-fixed .wrap{height:100dvh;padding:10px 12px calc(84px + env(safe-area-
 .detail-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
 .detail-actions button{padding:10px 8px;font-weight:700;font-size:14px}
 .detail-actions .detail-delete{background:#fbeae8;border-color:#eec5c0;color:var(--red)}
+
+/* الإدخال الصوتي: مايكروفون صغير داخل الحقل على اليسار */
+.voice-field{position:relative;display:block}
+.voice-field input{padding-left:44px}
+.mic-btn{position:absolute;left:5px;top:50%;transform:translateY(-50%);width:33px;height:33px;padding:0;border-radius:50%;border:1px solid var(--border);background:var(--accent-soft);color:var(--accent-dark);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.mic-btn svg{width:17px;height:17px}
+.mic-btn:active{background:var(--soft)}
+.mic-btn.listening{background:#fbeae8;border-color:#e5a49c;color:var(--red);animation:mic-pulse 1s ease-in-out infinite}
+@keyframes mic-pulse{0%,100%{box-shadow:0 0 0 0 rgba(185,28,28,.35)}50%{box-shadow:0 0 0 7px rgba(185,28,28,0)}}
+.voice-status{color:var(--accent-dark);font-size:13px;font-weight:600;margin:8px 2px 0;min-height:1.2em}
+.voice-status:empty{display:none}
