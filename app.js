@@ -79,6 +79,29 @@ function totalsHtml(t) {
 function render() {
   if (view.name === 'home') renderHome();
   else renderSection(view.section);
+  renderBottomNav();
+}
+
+function renderBottomNav() {
+  const nav = $('#bottom-nav');
+  if (!nav) return;
+  nav.innerHTML = SECTIONS.map((s) => {
+    const active = view.name === 'section' && view.section === s.key;
+    return `<button type="button" class="nav-tab${active ? ' active' : ''}" data-nav-section="${s.key}" aria-current="${active ? 'page' : 'false'}">
+      <span class="nav-icon">${ICONS[s.key]}</span>
+      <span class="nav-label">${s.name}</span>
+    </button>`;
+  }).join('');
+  nav.querySelectorAll('[data-nav-section]').forEach((b) =>
+    b.addEventListener('click', () => {
+      view = { name: 'section', section: b.dataset.navSection };
+      filterType = 'all';
+      searchText = '';
+      formType = 'materials';
+      setStatus('');
+      render();
+      window.scrollTo({ top: 0 });
+    }));
 }
 
 function renderHome() {
@@ -94,14 +117,14 @@ function renderHome() {
       ${totalsHtml(all)}
     </section>
     <div class="home-head">
-      <h2>أقسام البناء</h2>
-      <p>ادخل أي قسم حتى تسجّل مصاريفه بمواد وعمال وآليات وتشوف إجمالياته.</p>
+      <h2>إحصائيات الأقسام</h2>
+      <p>إجماليات كل قسم ونسبته من الكلي. للتنقل بين الأقسام استخدم الشريط السفلي.</p>
     </div>
     ${SECTIONS.map((s) => {
       const list = expenses.filter((e) => e.section === s.key);
       const t = totals(list);
       const pct = all.grand ? Math.round((t.grand / all.grand) * 100) : 0;
-      return `<button class="card section-card" type="button" data-section="${s.key}">
+      return `<article class="card section-card">
         <div class="row">
           <span class="sec-icon">${ICONS[s.key]}</span>
           <span class="sec-titles"><span class="name">${s.name}</span><span class="sub">${s.sub}</span></span>
@@ -112,12 +135,10 @@ function renderHome() {
           <span>مواد <b>${fmt(t.materials)}</b></span>
           <span>عمال <b>${fmt(t.labor)}</b></span>
           <span>آليات <b>${fmt(t.machinery)}</b></span>
-          <span class="open">${t.count} مصروف · افتح القسم ‹</span>
+          <span class="open">${t.count} مصروف</span>
         </div>
-      </button>`;
+      </article>`;
     }).join('')}`;
-  document.querySelectorAll('[data-section]').forEach((b) =>
-    b.addEventListener('click', () => { view = { name: 'section', section: b.dataset.section }; filterType = 'all'; searchText = ''; formType = 'materials'; render(); }));
   $('#pdf-all').addEventListener('click', () => exportPdf('تقرير مصاريف بناء البيت الشامل', expenses));
 }
 
@@ -141,7 +162,7 @@ function renderSection(section) {
 
   $('#content').innerHTML = `
     <div class="back-row">
-      <button class="ghost" id="back-btn" type="button">→ الرئيسية</button>
+      <button class="ghost" id="back-btn" type="button">→ الرئيسية · الإحصائيات</button>
       <h2>قسم ${sectionName(section)}</h2>
     </div>
     <section class="card">
