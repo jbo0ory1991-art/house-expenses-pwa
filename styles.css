@@ -106,3 +106,6 @@ button:disabled{opacity:.55;cursor:wait}
   #print-report th,#print-report td{border:1px solid #999;padding:8px;text-align:right}
   #print-report .sum{font-size:18px;font-weight:700;margin-top:12px}
 }
+.add-btn{margin-top:10px;padding:7px 16px;font-size:13px;font-weight:700;background:var(--accent);border-color:var(--accent);color:#fff;border-radius:99px}
+.add-btn:active{background:var(--accent-dark)}
+.modal .actions .file-btn{flex:1}

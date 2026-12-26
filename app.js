@@ -158,7 +158,6 @@ function renderSection(section) {
   const shown = list.filter((e) =>
     (filterType === 'all' || e.type === filterType) &&
     (!searchText || (e.description + ' ' + (e.note || '')).includes(searchText)));
-  const suggestions = [...new Set([...(SUGGESTIONS[formType] || []), ...expenses.filter((e) => e.type === formType).map((e) => e.description)])];
 
   $('#content').innerHTML = `
     <div class="back-row">
@@ -166,34 +165,12 @@ function renderSection(section) {
       <h2>قسم ${sectionName(section)}</h2>
     </div>
     <section class="card">
-      <h2>تسجيل مصروف جديد</h2>
-      <form id="add-form">
-        ${typeRowHtml(formType, 'form')}
-        <label>المبلغ (دينار)
-          <input id="f-amount" type="number" inputmode="numeric" min="1" step="any" required placeholder="0">
-        </label>
-        ${quickHtml('form')}
-        <label>الوصف
-          <input id="f-desc" list="desc-suggestions" required placeholder="مثال: بلوك 2000 بلوكة">
-          <datalist id="desc-suggestions">${suggestions.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
-        </label>
-        <div class="two">
-          <label>التاريخ<input id="f-date" type="date" lang="en-GB" value="${today()}" required></label>
-          <label>ملاحظة<input id="f-note" placeholder="اختيارية"></label>
-        </div>
-        <div class="actions">
-          <label class="file-btn">فاتورة<input id="f-invoice" type="file" accept="image/*,application/pdf"></label>
-          <button class="primary" type="submit" id="add-btn">تسجيل المصروف</button>
-        </div>
-        <p class="muted" id="f-invoice-name"></p>
-      </form>
-    </section>
-    <section class="card">
       <div class="sec-total-head">
         <h2>إجماليات ${sectionName(section)}: ${fmt(t.grand)} دينار</h2>
         <button class="pdf-btn" id="pdf-section" type="button">تقرير PDF</button>
       </div>
       ${totalsHtml(t)}
+      <button class="add-btn" id="open-add" type="button">+ تسجيل مصروف جديد</button>
     </section>
     <section class="card">
       <h2>المصاريف (${shown.length})</h2>
@@ -209,28 +186,56 @@ function renderSection(section) {
 
   $('#back-btn').addEventListener('click', () => { view = { name: 'home' }; render(); });
   $('#pdf-section').addEventListener('click', () => exportPdf(`تقرير قسم ${sectionName(section)}`, shown));
+  $('#open-add').addEventListener('click', () => openAddModal(section));
+  $('#search').addEventListener('input', (e) => { searchText = e.target.value.trim(); const pos = e.target.selectionStart; renderSection(section); const s = $('#search'); s.focus(); s.setSelectionRange(pos, pos); });
+  $('#filter').addEventListener('change', (e) => { filterType = e.target.value; renderSection(section); });
+  bindExpenseButtons();
+}
+
+function suggestionsFor(type) {
+  return [...new Set([...(SUGGESTIONS[type] || []), ...expenses.filter((e) => e.type === type).map((e) => e.description)])];
+}
+
+function openAddModal(section) {
+  formType = 'materials';
+  openModal(`
+    <h2>تسجيل مصروف جديد</h2>
+    <form id="add-form">
+      ${typeRowHtml(formType, 'form')}
+      <label>المبلغ (دينار)
+        <input id="f-amount" type="number" inputmode="numeric" min="1" step="any" required placeholder="0">
+      </label>
+      ${quickHtml('form')}
+      <label>الوصف
+        <input id="f-desc" list="desc-suggestions" required placeholder="مثال: بلوك 2000 بلوكة">
+        <datalist id="desc-suggestions">${suggestionsFor(formType).map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+      </label>
+      <div class="two">
+        <label>التاريخ<input id="f-date" type="date" lang="en-GB" value="${today()}" required></label>
+        <label>ملاحظة<input id="f-note" placeholder="اختيارية"></label>
+      </div>
+      <p class="muted" id="f-invoice-name"></p>
+      <p class="error" id="add-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="add-cancel">إلغاء</button>
+        <label class="file-btn">فاتورة<input id="f-invoice" type="file" accept="image/*,application/pdf"></label>
+        <button class="primary" type="submit" id="add-btn">تسجيل المصروف</button>
+      </div>
+    </form>`);
   document.querySelectorAll('[data-form-type]').forEach((b) =>
-    b.addEventListener('click', () => { formType = b.dataset.formType; const keep = collectAddForm(); renderSection(section); restoreAddForm(keep); }));
+    b.addEventListener('click', () => {
+      formType = b.dataset.formType;
+      document.querySelectorAll('[data-form-type]').forEach((x) => x.classList.toggle('active', x === b));
+      $('#desc-suggestions').innerHTML = suggestionsFor(formType).map((s) => `<option value="${esc(s)}">`).join('');
+    }));
   document.querySelectorAll('[data-form-quick]').forEach((b) =>
     b.addEventListener('click', () => { const input = $('#f-amount'); input.value = (Number(input.value) || 0) + Number(b.dataset.formQuick); }));
   $('#f-invoice').addEventListener('change', (e) => {
     $('#f-invoice-name').textContent = e.target.files[0] ? `الفاتورة: ${e.target.files[0].name}` : '';
   });
-  $('#search').addEventListener('input', (e) => { searchText = e.target.value.trim(); const pos = e.target.selectionStart; renderSection(section); const s = $('#search'); s.focus(); s.setSelectionRange(pos, pos); });
-  $('#filter').addEventListener('change', (e) => { filterType = e.target.value; renderSection(section); });
+  $('#add-cancel').addEventListener('click', closeModal);
   $('#add-form').addEventListener('submit', (e) => { e.preventDefault(); addExpense(section); });
-  bindExpenseButtons();
-}
-
-function collectAddForm() {
-  return { amount: $('#f-amount')?.value, desc: $('#f-desc')?.value, date: $('#f-date')?.value, note: $('#f-note')?.value };
-}
-function restoreAddForm(v) {
-  if (!v) return;
-  if (v.amount) $('#f-amount').value = v.amount;
-  if (v.desc) $('#f-desc').value = v.desc;
-  if (v.date) $('#f-date').value = v.date;
-  if (v.note) $('#f-note').value = v.note;
+  $('#f-amount').focus();
 }
 
 function expenseHtml(e) {
@@ -313,9 +318,12 @@ async function addExpense(section) {
       if (upErr) throw upErr;
     }
     await loadExpenses();
+    closeModal();
     setStatus('تم تسجيل المصروف');
     render();
   } catch (err) {
+    const errEl = $('#add-error');
+    if (errEl) errEl.textContent = 'تعذر التسجيل: ' + err.message;
     setStatus('تعذر التسجيل: ' + err.message, true);
     btn.disabled = false;
   }
@@ -324,6 +332,7 @@ async function addExpense(section) {
 function openModal(html) {
   $('#modal-root').innerHTML = `<div class="modal-back" id="modal-back"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
   $('#modal-back').addEventListener('click', (e) => { if (e.target.id === 'modal-back') closeModal(); });
+  $('#modal-back').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 }
 function closeModal() { $('#modal-root').innerHTML = ''; }
 
