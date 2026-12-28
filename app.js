@@ -20,6 +20,7 @@ const ICONS = {
   materials: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 9.5 8 7l5 2.5L8 12 3 9.5Z"/><path d="M3 9.5V15l5 2.5V12M13 9.5V15l-5 2.5M11 15.5l5-2.5 5 2.5-5 2.5-5-2.5Z"/><path d="M11 15.5V20l5 2 5-2v-4.5M21 15.5l-5 2.5"/></svg>',
   labor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 16v-2.5A7 7 0 0 1 10 6.7V5h4v1.7a7 7 0 0 1 5 6.8V16"/><path d="M3 19h18M5 16h14v3H5z"/></svg>',
   machinery: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 6h11v10h-11zM13.5 10h4l3.5 3.5V16h-7.5"/><circle cx="6.5" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/><path d="M8.3 18h6.9M2.5 16v2h2.2M18.8 18h2.7v-2"/></svg>',
+  other: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h12V20l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 20V3.5Z"/><path d="M9 8h6M9 11.5h6M9 15h3.5"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>',
   lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/><circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"/></svg>',
   unlock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.9-.9"/><circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"/></svg>',
@@ -36,12 +37,14 @@ const TYPES = [
   { key: 'materials', name: 'مواد' },
   { key: 'labor', name: 'عمال' },
   { key: 'machinery', name: 'آليات' },
+  { key: 'other', name: 'أخرى' },
 ];
 const QUICK = [5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000];
 const SUGGESTIONS = {
   materials: ['بلوك', 'اسمنت', 'رمل', 'حصو', 'حديد', 'تيكله', 'طابوق', 'سيراميك', 'صبغ'],
   labor: ['عمال بناء', 'خلفة', 'نجار', 'حداد', 'كهربائي', 'سباك', 'صباغ'],
   machinery: ['شفل', 'حادلة', 'تنكر', 'كرين', 'خلاطة', 'حفارة'],
+  other: ['غداء العمال', 'ضيافة', 'أوراق ومعاملات', 'شاي وماء', 'رسوم', 'فطور العمال'],
 };
 
 let user = null;
@@ -232,8 +235,8 @@ function bindVoiceButtons(statusId) {
 }
 
 function totals(list) {
-  const t = { grand: 0, materials: 0, labor: 0, machinery: 0, count: list.length };
-  for (const e of list) { t.grand += Number(e.amount); t[e.type] += Number(e.amount); }
+  const t = { grand: 0, materials: 0, labor: 0, machinery: 0, other: 0, count: list.length };
+  for (const e of list) { t.grand += Number(e.amount); t[e.type] = (t[e.type] || 0) + Number(e.amount); }
   return t;
 }
 
@@ -807,6 +810,7 @@ function renderHome() {
           <span>مواد <b>${fmt(t.materials)}</b></span>
           <span>عمال <b>${fmt(t.labor)}</b></span>
           <span>آليات <b>${fmt(t.machinery)}</b></span>
+          <span>أخرى <b>${fmt(t.other)}</b></span>
           <span class="open">${t.count} مصروف</span>
         </div>
       </article>`;
@@ -947,10 +951,10 @@ function openDetails(e) {
   const row = (label, value) => `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${value}</span></div>`;
   openModal(`
     <div class="detail-head">
-      <span class="exp-icon">${ICONS[e.type] || ''}</span>
+      <span class="exp-icon type-${esc(e.type)}">${ICONS[e.type] || ''}</span>
       <div class="detail-titles">
         <h2>تفاصيل المصروف</h2>
-        <div class="detail-sub"><span class="type-chip">${typeName(e.type)}</span><span>${esc(e.expense_date)}</span>${e._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}</div>
+        <div class="detail-sub"><span class="type-chip type-${esc(e.type)}">${typeName(e.type)}</span><span>${esc(e.expense_date)}</span>${e._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}</div>
       </div>
       <button type="button" class="detail-close" id="dt-close" aria-label="إغلاق">×</button>
     </div>
@@ -1265,7 +1269,7 @@ function exportPdf(title, list) {
     <h1>${esc(title)}</h1>
     <p>تاريخ التقرير: ${today()}</p>
     <p class="sum">المجموع الكلي: ${fmt(t.grand)} دينار</p>
-    <p>مواد: ${fmt(t.materials)} · عمال: ${fmt(t.labor)} · آليات: ${fmt(t.machinery)} · عدد المصاريف: ${t.count}</p>
+    <p>مواد: ${fmt(t.materials)} · عمال: ${fmt(t.labor)} · آليات: ${fmt(t.machinery)} · أخرى: ${fmt(t.other)} · عدد المصاريف: ${t.count}</p>
     <table><thead><tr><th>التاريخ</th><th>القسم</th><th>النوع</th><th>الوصف</th><th>ملاحظة</th><th>المبلغ (دينار)</th></tr></thead>
     <tbody>${rows || '<tr><td colspan="6">لا توجد مصاريف</td></tr>'}</tbody></table>`;
   window.print();

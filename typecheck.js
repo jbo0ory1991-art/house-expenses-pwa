@@ -1,5 +1,5 @@
 // تنبيه الاشتباه بخطأ النوع: يفحص الوصف والملاحظة عند الحفظ، ولا ينذر
-// إلا إذا دلّا بوضوح على نوع مختلف عن المختار (مواد/عمال/آليات).
+// إلا إذا دلّا بوضوح على نوع مختلف عن المختار (مواد/عمال/آليات/أخرى).
 // الحالات الطبيعية والغامضة تمر دون أي نافذة، كما اختار هشام.
 
 export function normalizeArabic(text) {
@@ -55,6 +55,13 @@ const PHRASES = [
   ['labor', 'اجره كهربائي'], ['labor', 'اجره سباك'], ['labor', 'اجره صباغ'],
   ['labor', 'تركيب باب'], ['labor', 'تركيب شباك'], ['labor', 'نصب باب'],
   ['labor', 'نصب شباك'], ['labor', 'بناء بلوك'], ['labor', 'بنا بلوك'],
+  // أخرى: غداء العمال وضيافتهم وأمورهم اليومية ليست أجرة عمال،
+  // وتُستهلك كلمة «العمال» فيها حتى لا تنذر بعمال أبداً.
+  ['other', 'غداء عمال'], ['other', 'غدى عمال'], ['other', 'اكل عمال'],
+  ['other', 'طعام عمال'], ['other', 'شاي عمال'], ['other', 'فطور عمال'],
+  ['other', 'عشاء عمال'], ['other', 'ضيافه عمال'], ['other', 'ماء عمال'],
+  ['other', 'وجبات عمال'], ['other', 'اكل وشرب'], ['other', 'شاي وماء'],
+  ['other', 'اوراق ومعاملات'], ['other', 'معامله رسميه'],
 ];
 
 const KEYWORDS = {
@@ -79,6 +86,11 @@ const KEYWORDS = {
     'رافعه', 'مولده', 'كومبريسر', 'دكاكه', 'هزاز', 'صبابه', 'خلاطه', 'كشط', 'حدل',
     'جرافه', 'بلدوزر', 'تراكتور', 'مكينه', 'ونش', 'سقاله متحركه', 'مضخه صب',
     'هيدروليك', 'جنريتر', 'كمبريسر', 'دريل', 'منشار كهربائي', 'جلاخه',
+  ],
+  other: [
+    'غداء', 'فطور', 'عشاء', 'ضيافه', 'اوراق', 'معامله', 'معاملات', 'رسوم',
+    'طابع', 'استنساخ', 'طباعه', 'قرطاسيه', 'شاي', 'قهوه', 'اكل', 'طعام',
+    'وجبات', 'مطعم', 'ضيوف', 'مراجعه دائره', 'اجور مراجعه',
   ],
 };
 
@@ -111,8 +123,8 @@ function tokenMatches(token, keywordToken) {
 function scoreText(text) {
   const tokens = tokensOf(text);
   const used = new Array(tokens.length).fill(false);
-  const scores = { materials: 0, labor: 0, machinery: 0 };
-  const matched = { materials: [], labor: [], machinery: [] };
+  const scores = { materials: 0, labor: 0, machinery: 0, other: 0 };
+  const matched = { materials: [], labor: [], machinery: [], other: [] };
 
   const phrases = [
     ...PHRASES.map(([type, phrase]) => [type, tokensOf(phrase), PHRASE_SCORE]),
@@ -164,7 +176,7 @@ export function suggestType(description, note, chosenType) {
   const descTotal = Object.values(desc.scores).reduce((a, b) => a + b, 0);
   // الملاحظة ترجّح فقط، إلا إن كان الوصف خالياً من أي دلالة فتُحسب كاملة.
   const noteFactor = descTotal === 0 ? 1 : 0.6;
-  const scores = { materials: 0, labor: 0, machinery: 0 };
+  const scores = { materials: 0, labor: 0, machinery: 0, other: 0 };
   for (const type of Object.keys(scores)) {
     scores[type] = desc.scores[type] + noteScores.scores[type] * noteFactor;
   }
