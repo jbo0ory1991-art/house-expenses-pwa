@@ -1,5 +1,5 @@
-const CACHE = 'house-expenses-v21';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './offline.js', './voice.js', './typecheck.js', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE = 'house-expenses-v22';
+const SHELL = ['./', './index.html', './styles.css', './app.js', './offline.js', './voice.js', './typecheck.js', './search.js', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });

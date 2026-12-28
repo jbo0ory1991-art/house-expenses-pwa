@@ -6,6 +6,7 @@ import {
 } from './offline.js';
 import { parseIraqiAmount } from './voice.js';
 import { suggestType } from './typecheck.js';
+import { searchExpenses } from './search.js';
 
 // مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
@@ -26,6 +27,7 @@ const ICONS = {
   unlock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.9-.9"/><circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9.5 6 6 6-6"/></svg>',
   warning: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20.5H2L12 3.5Z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.4" r="0.6" fill="currentColor" stroke="none"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m15.9 15.9 5.1 5.1"/></svg>',
 };
 
 const SECTIONS = [
@@ -337,10 +339,13 @@ function renderSyncBar() {
     text = 'متصل الآن';
   }
   bar.className = `sync-bar ${cls}`;
-  // زر «قفل الأقسام» في الرئيسية فقط، على سطر كبسولة الاتصال نفسه
-  // تحت زر الخروج وفي الطرف المقابل لها بالضبط، وقائمته منسدلة فوق المحتوى.
+  // عدسة البحث الشامل وزر «قفل الأقسام» في الرئيسية فقط، على سطر كبسولة
+  // الاتصال نفسه تحت زر الخروج وفي الطرف المقابل لها بالضبط، والعدسة
+  // الصغيرة بجانب زر قفل الأقسام مباشرة كما اختار هشام.
   const locks = effectiveLocks();
-  const lockHtml = view.name === 'home' ? `<span class="lock-wrap">
+  const lockHtml = view.name === 'home' ? `<span class="home-tools">
+    <button type="button" class="search-btn" id="global-search-btn" aria-label="بحث شامل في كل المصاريف" title="بحث شامل في كل المصاريف">${ICONS.search}</button>
+    <span class="lock-wrap">
       <button type="button" class="lock-btn" id="lock-sections-btn" aria-haspopup="menu" aria-expanded="${lockMenuOpen}">
         <span class="lock-btn-icon">${ICONS.lock}</span><span>قفل الأقسام</span><span class="lock-chevron">${ICONS.chevron}</span>
       </button>
@@ -352,7 +357,7 @@ function renderSyncBar() {
           ${locked ? '<span class="lock-item-badge">مغلق</span>' : ''}
         </button>`;
       }).join('')}</span>` : ''}
-    </span>` : '';
+    </span></span>` : '';
   bar.innerHTML = `<span class="sync-capsule">${wifiIcon(off)}<span class="sync-text">${esc(text)}</span></span>${
     pending ? `<span class="sync-pending">${pending} بانتظار المزامنة</span>` : ''
   }${
@@ -361,6 +366,11 @@ function renderSyncBar() {
       : ''
   }${lockHtml}`;
   $('#sync-now')?.addEventListener('click', () => syncQueue(true));
+  $('#global-search-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    lockMenuOpen = false;
+    openGlobalSearch();
+  });
   $('#lock-sections-btn')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     lockMenuOpen = !lockMenuOpen;
@@ -735,6 +745,9 @@ function render() {
   else renderSection(view.section);
   renderBottomNav();
   renderSyncBar();
+  // نافذة البحث الشامل إن كانت مفتوحة حدّث نتائجها بالقيم الأحدث
+  // (تعديل أو حذف أو زوال علامة الانتظار) دون لمس حقل الكتابة وكلمته.
+  if (document.getElementById('global-search-root')) renderGlobalSearchResults();
   // إن كانت نافذة التفاصيل مفتوحة بوضع العرض حدّثها بالقيم الأحدث
   // (مثل زوال علامة الانتظار بعد المزامنة) دون لمس وضع التعديل.
   if (modalState?.kind === 'details' && modalState.mode === 'view') {
@@ -918,13 +931,16 @@ function openAddModal(section) {
   $('#f-amount').focus();
 }
 
-function expenseHtml(e) {
+function expenseHtml(e, { showSection = false } = {}) {
+  const locked = showSection && isSectionLocked(e.section);
   return `<article class="expense type-${esc(e.type)}" role="button" tabindex="0" data-open="${e.id}" aria-label="تفاصيل مصروف ${esc(e.description)}">
     <span class="exp-icon">${ICONS[e.type] || ''}</span>
     <div class="exp-main">
       <div class="desc-row">
         <span class="desc">${esc(e.description)}</span>
         <span class="type-chip">${typeName(e.type)}</span>
+        ${showSection ? `<span class="section-chip">قسم ${sectionName(e.section)}</span>` : ''}
+        ${locked ? `<span class="locked-badge">${ICONS.lock}مغلق</span>` : ''}
         ${e._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
       </div>
       <div class="meta">${esc(e.expense_date)}${e.note ? ' · ' + esc(e.note) : ''}${e.invoice_path ? ' · توجد فاتورة' : ''}</div>
@@ -943,11 +959,96 @@ function bindExpenseButtons() {
   });
 }
 
+// البحث الشامل من الرئيسية: نافذة فوق الإحصائيات تبحث في الوصف والملاحظة
+// عبر الأقسام الثلاثة كلها بما فيها المقفل، على المصاريف المحفوظة على
+// الجهاز والمدمجة مع المعلقة في الطابور، فتعمل دون إنترنت أيضاً. النتائج
+// فورية مع عددها ومجموعها لاختصار الحسابات، والضغط على نتيجة يفتح تفاصيلها
+// فوق نافذة البحث، فإغلاق التفاصيل يرجع للنتائج بكلمتها كما هي.
+function openGlobalSearch() {
+  if (document.getElementById('global-search-root')) {
+    document.getElementById('global-search-input')?.focus();
+    return;
+  }
+  const root = document.createElement('div');
+  root.id = 'global-search-root';
+  root.innerHTML = `<div class="search-back" id="global-search-back">
+    <div class="search-modal" role="dialog" aria-modal="true" aria-label="بحث شامل في كل المصاريف">
+      <div class="search-head">
+        <h2>بحث شامل</h2>
+        <button type="button" class="detail-close" id="global-search-close" aria-label="إغلاق البحث">×</button>
+      </div>
+      <span class="search-field">
+        <span class="search-field-icon">${ICONS.search}</span>
+        <input id="global-search-input" type="search" placeholder="ابحث في كل المصاريف…" autocomplete="off">
+      </span>
+      <p class="search-summary" id="global-search-summary" role="status"></p>
+      <div class="search-results" id="global-search-results"></div>
+    </div>
+  </div>`;
+  document.body.appendChild(root);
+  const input = root.querySelector('#global-search-input');
+  input.addEventListener('input', renderGlobalSearchResults);
+  root.querySelector('#global-search-close').addEventListener('click', closeGlobalSearch);
+  root.querySelector('#global-search-back').addEventListener('click', (ev) => {
+    if (ev.target.id === 'global-search-back') closeGlobalSearch();
+  });
+  root.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeGlobalSearch();
+  });
+  renderGlobalSearchResults();
+  input.focus();
+}
+
+function closeGlobalSearch() {
+  document.getElementById('global-search-root')?.remove();
+  $('#global-search-btn')?.focus();
+}
+
+function renderGlobalSearchResults() {
+  const input = document.getElementById('global-search-input');
+  const summary = document.getElementById('global-search-summary');
+  const box = document.getElementById('global-search-results');
+  if (!input || !summary || !box) return;
+  const query = input.value.trim();
+  if (!query) {
+    summary.textContent = 'اكتب كلمة وستظهر كل المصاريف التي فيها من جميع الأقسام، مع عددها ومجموعها.';
+    box.innerHTML = `<div class="search-examples">${['رمل', 'بلوك', 'حادلة', 'اسمنت', 'حصو'].map((w) =>
+      `<button type="button" class="search-example" data-search-example="${w}">${w}</button>`).join('')}</div>`;
+    box.querySelectorAll('[data-search-example]').forEach((b) =>
+      b.addEventListener('click', () => {
+        input.value = b.dataset.searchExample;
+        renderGlobalSearchResults();
+        input.focus();
+      }));
+    return;
+  }
+  const { results, count, total } = searchExpenses(expenses, query);
+  if (!count) {
+    summary.textContent = '';
+    box.innerHTML = `<div class="empty card">لا توجد مصاريف فيها «${esc(query)}» في أي قسم. جرّب كلمة أخرى.</div>`;
+    return;
+  }
+  const countText = count === 1 ? 'مصروف واحد' : count === 2 ? 'مصروفان'
+    : count <= 10 ? `${count} مصاريف` : `${count} مصروفاً`;
+  summary.innerHTML = `وجدت ${countText}، مجموعها <b>${fmt(total)} دينار</b>`;
+  box.innerHTML = results.map((e) => expenseHtml(e, { showSection: true })).join('');
+  box.querySelectorAll('[data-open]').forEach((card) => {
+    const open = () => openDetails(expenses.find((e) => e.id === card.dataset.open));
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+    });
+  });
+}
+
 // نافذة تفاصيل المصروف: وضع عرض جامد لا يُعدَّل، وأزراره في الأسفل،
 // وزر التعديل يحوّل النافذة نفسها إلى وضع تحرير يظهر فيه زر الحفظ.
 function openDetails(e) {
   if (!e) return;
   modalState = { kind: 'details', id: e.id, mode: 'view' };
+  // مصروف في قسم مقفل (يُفتح من البحث الشامل) للاطلاع فقط: لا تعديل
+  // ولا حذف ولا فاتورة جديدة حتى يُفتح قفل قسمه من الرئيسية.
+  const locked = isSectionLocked(e.section);
   const row = (label, value) => `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${value}</span></div>`;
   openModal(`
     <div class="detail-head">
@@ -965,27 +1066,28 @@ function openDetails(e) {
     <div class="detail-rows">
       ${row('الوصف', esc(e.description))}
       ${row('النوع', typeName(e.type))}
-      ${row('القسم', sectionName(e.section))}
+      ${row('القسم', sectionName(e.section) + (locked ? ' (مغلق)' : ''))}
       ${row('التاريخ', esc(e.expense_date))}
       ${row('الملاحظة', e.note ? esc(e.note) : '—')}
       ${row('الفاتورة', e.invoice_path ? (e._pendingFile ? 'مرفقة على الجهاز بانتظار الرفع' : 'مرفقة') : 'لا توجد فاتورة')}
       ${row('المزامنة', e._pending ? 'بانتظار المزامنة' : 'مثبت في قاعدة البيانات')}
     </div>
+    ${locked ? `<p class="muted detail-locked-note">قسم ${sectionName(e.section)} مغلق، فهذا المصروف للاطلاع فقط. افتح قفل القسم من زر قفل الأقسام في الرئيسية إن أردت تعديله.</p>` : ''}
     <div class="detail-actions">
-      <button type="button" class="primary" id="dt-edit">تعديل</button>
-      <button type="button" class="detail-delete" id="dt-delete">حذف</button>
+      ${locked ? '' : `<button type="button" class="primary" id="dt-edit">تعديل</button>
+      <button type="button" class="detail-delete" id="dt-delete">حذف</button>`}
       ${e.invoice_path ? `<button type="button" id="dt-view-invoice">عرض الفاتورة</button>
       <button type="button" id="dt-download-invoice">تنزيل الفاتورة</button>
-      <button type="button" id="dt-replace-invoice">استبدال الفاتورة</button>
-      <button type="button" id="dt-delete-invoice">حذف الفاتورة</button>`
-      : '<button type="button" id="dt-attach-invoice">إرفاق فاتورة</button>'}
+      ${locked ? '' : `<button type="button" id="dt-replace-invoice">استبدال الفاتورة</button>
+      <button type="button" id="dt-delete-invoice">حذف الفاتورة</button>`}`
+      : (locked ? '' : '<button type="button" id="dt-attach-invoice">إرفاق فاتورة</button>')}
       <button type="button" id="dt-cancel">إلغاء</button>
     </div>`, true);
   const fresh = () => expenses.find((x) => x.id === e.id) || e;
   $('#dt-close').addEventListener('click', closeModal);
   $('#dt-cancel').addEventListener('click', closeModal);
-  $('#dt-edit').addEventListener('click', () => openEdit(fresh()));
-  $('#dt-delete').addEventListener('click', () => confirmDelete(fresh()));
+  $('#dt-edit')?.addEventListener('click', () => openEdit(fresh()));
+  $('#dt-delete')?.addEventListener('click', () => confirmDelete(fresh()));
   $('#dt-attach-invoice')?.addEventListener('click', () => attachInvoice(fresh()));
   $('#dt-replace-invoice')?.addEventListener('click', () => attachInvoice(fresh()));
   $('#dt-view-invoice')?.addEventListener('click', () => openInvoice(fresh(), false));
