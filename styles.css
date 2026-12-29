@@ -283,3 +283,17 @@ body.home-fixed .wrap{height:100dvh;padding:10px 12px calc(84px + env(safe-area-
 .section-chip{flex:none;background:#f1ede6;color:#6d5c43;border:1px solid #e3d9c8;border-radius:99px;padding:0 7px;font-size:10.5px;font-weight:700}
 .detail-locked-note{margin:10px 2px 0;line-height:1.6}
 @media print{#global-search-root{display:none!important}}
+
+/* قسم الذرعات: مجاميع الأنواع وبطاقات الأماكن والذرعات بنفس روح التطبيق */
+.measure-type-totals{display:grid;gap:5px;margin-top:10px}
+.measure-type-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--soft);border:1px solid var(--border);border-radius:11px;padding:7px 10px;font-size:13px}
+.measure-type-name{font-weight:800;color:var(--accent-dark)}
+.measure-type-nums{text-align:left;color:var(--muted)}
+.measure-type-nums b{color:var(--ink)}
+.measure-grand{margin:9px 2px 0;font-weight:700;color:var(--accent-dark)}
+.measure-space-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.measure-space-actions .add-btn{margin-top:0}
+.measure-delete-space{color:var(--red)}
+.measure-preview{margin:10px 2px 0;background:var(--soft);border:1px solid var(--border);border-radius:11px;padding:8px 11px;font-size:13.5px;color:var(--accent-dark)}
+.measure-preview:empty{display:none}
+@media print{#print-report table{font-size:12px}#print-report th,#print-report td{padding:5px}}

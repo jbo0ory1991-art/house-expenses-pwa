@@ -261,7 +261,12 @@ export async function loadQueue() {
   // تجاهل أي عملية غير معروفة بقيت في طابور الجهاز من نسخة أقدم،
   // حتى لا تعلق المزامنة أو تظهر كعملية منتظرة بلا معنى.
   return (all || [])
-    .filter((op) => ['insert', 'update', 'delete', 'section-lock'].includes(op.kind))
+    .filter((op) => [
+      'insert', 'update', 'delete', 'section-lock',
+      'space-insert', 'space-update', 'space-delete',
+      'measurement-insert', 'measurement-update', 'measurement-delete',
+      'spaces-seed',
+    ].includes(op.kind))
     .sort((a, b) => a.seq - b.seq);
 }
 

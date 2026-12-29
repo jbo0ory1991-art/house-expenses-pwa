@@ -7,6 +7,14 @@ import {
 import { parseIraqiAmount } from './voice.js';
 import { suggestType } from './typecheck.js';
 import { searchExpenses } from './search.js';
+import {
+  WORK_TYPES, MEASUREMENT_STATUSES, DEFAULT_SPACES,
+  workTypeName, statusName, isWallType, deterministicId,
+  calcMeasurement, validateMeasurement, validateSpace,
+  measurementTotals, totalsByWorkType,
+  applySpaceOps, applyMeasurementOps, coalesceMeasurementOps,
+  mergeAppliedMeasurementOp, isMeasurementOp,
+} from './measurements.js';
 
 // مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
@@ -28,6 +36,7 @@ const ICONS = {
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9.5 6 6 6-6"/></svg>',
   warning: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20.5H2L12 3.5Z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.4" r="0.6" fill="currentColor" stroke="none"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m15.9 15.9 5.1 5.1"/></svg>',
+  measurements: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="9" width="19" height="6.5" rx="1"/><path d="M6.5 9v3M10.5 9v3.8M14.5 9v3M18.5 9v3.8"/></svg>',
 };
 
 const SECTIONS = [
@@ -73,6 +82,12 @@ let searchText = '';
 let modalState = null; // {kind:'details', id, mode:'view'|'edit'} لتحديث التفاصيل عند المزامنة
 let serverLocks = {}; // حالة قفل الأقسام كما هي في قاعدة البيانات
 let lockMenuOpen = false;
+// قسم الذرعات: أماكن معزولة وذرعات كل مكان، منفصل تماماً عن المصاريف.
+let spaces = [];
+let serverSpaces = [];
+let measurements = [];
+let serverMeasurements = [];
+let spacesSeededOnServer = false;
 
 const $ = (sel) => document.querySelector(sel);
 const fmt = (n) => new Intl.NumberFormat('en-US').format(Math.round(Number(n) || 0));
@@ -80,6 +95,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':
 const sectionName = (k) => SECTIONS.find((s) => s.key === k)?.name || k;
 const typeName = (k) => TYPES.find((t) => t.key === k)?.name || k;
 const today = () => new Date().toISOString().slice(0, 10);
+// المساحات والأبعاد بمنزلتين عشريتين وأرقام إنجليزية دائماً.
+const fmtArea = (n) => new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n) || 0);
+const fmtDim = (n) => (n === null || n === undefined || n === '' ? '—' : fmtArea(n));
 
 // فارزة الآلاف في حقل المبلغ أثناء الكتابة: 1000 يظهر 1,000 و50000 يظهر 50,000،
 // والحفظ يفكّ الفواصل ويرسل الرقم الصحيح دونها إلى الطابور وقاعدة البيانات.
@@ -311,6 +329,16 @@ function rebuildExpenses() {
   expenses = applyOps(serverExpenses, myOps());
 }
 
+function rebuildMeasurements() {
+  spaces = applySpaceOps(serverSpaces, myOps());
+  measurements = applyMeasurementOps(serverMeasurements, myOps());
+}
+
+function rebuildAll() {
+  rebuildExpenses();
+  rebuildMeasurements();
+}
+
 function wifiIcon(off) {
   return `<svg class="wifi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M2.5 9.2a15 15 0 0 1 19 0"/><path d="M5.6 12.7a10.4 10.4 0 0 1 12.8 0"/><path d="M8.7 16.1a6 6 0 0 1 6.6 0"/><circle cx="12" cy="19.3" r="1.35" fill="currentColor" stroke="none"/>${off ? '<line class="wifi-slash" x1="3.2" y1="20.8" x2="20.8" y2="3.2"/>' : ''}</svg>`;
 }
@@ -446,7 +474,7 @@ async function enqueueLock(section, locked) {
   if (locked && view.name === 'section' && view.section === section) {
     view = { name: 'home' };
   }
-  rebuildExpenses();
+  rebuildAll();
   render();
   renderSyncBar();
   syncQueue();
@@ -468,7 +496,64 @@ async function refreshFromServer() {
   serverLocks = {};
   for (const row of lockRows || []) serverLocks[row.section] = Boolean(row.locked);
   await setMeta(`locks:${user.id}`, serverLocks);
-  rebuildExpenses();
+  const { data: spaceRows, error: spaceError } = await supabase
+    .from('house_measurement_spaces')
+    .select('*')
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: true });
+  if (spaceError) throw spaceError;
+  serverSpaces = spaceRows || [];
+  await setMeta(`spaces:${user.id}`, serverSpaces);
+  const { data: measurementRows, error: measurementError } = await supabase
+    .from('house_measurements')
+    .select('*')
+    .order('created_at', { ascending: true });
+  if (measurementError) throw measurementError;
+  serverMeasurements = measurementRows || [];
+  await setMeta(`measurements:${user.id}`, serverMeasurements);
+  const { data: seedRows, error: seedError } = await supabase
+    .from('house_measurement_seed')
+    .select('user_id')
+    .limit(1);
+  if (seedError) throw seedError;
+  spacesSeededOnServer = Boolean(seedRows?.length);
+  if (spacesSeededOnServer) await setMeta(`spacesSeeded:${user.id}`, true);
+  rebuildAll();
+  await maybeSeedSpaces();
+}
+
+// بذر أماكن بيت هشام من خارطته مرة واحدة لحسابه فقط: علامة في قاعدة
+// البيانات تمنع التكرار والعودة بعد الحذف، ومعرفات ثابتة مشتقة من
+// حسابه واسم المكان تمنع التكرار إن فُتح من جهازين، وعمليات البذر
+// تدخل الطابور نفسه فتُزامن بالترتيب ولو انقطع الإنترنت أثناءها.
+async function maybeSeedSpaces() {
+  if (!authenticated || spacesSeededOnServer) return;
+  if (serverSpaces.length || spaces.length) return;
+  if (myOps().some((o) => isMeasurementOp(o))) return;
+  if (await getMeta(`spacesSeeded:${user.id}`)) return;
+  await setMeta(`spacesSeeded:${user.id}`, true);
+  const ops = [newOp('spaces-seed', `seed:${user.id}`, { user_id: user.id })];
+  DEFAULT_SPACES.forEach((space, index) => {
+    const id = deterministicId(`${user.id}:space:${space.name}`);
+    ops.push(newOp('space-insert', id, {
+      id,
+      user_id: user.id,
+      name: space.name,
+      length_m: space.length_m,
+      width_m: space.width_m,
+      sort_order: index,
+      created_at: new Date().toISOString(),
+    }));
+  });
+  await updateQueue((current) => {
+    let next = current;
+    for (const op of ops) next = coalesceMeasurementOps(next, op).queue;
+    return { queue: next, removeFileIds: [] };
+  });
+  rebuildMeasurements();
+  render();
+  renderSyncBar();
+  syncQueue(false, { skipProbe: true });
 }
 
 function invoiceMeta(file) {
@@ -511,10 +596,11 @@ async function enqueue(op, file) {
     if (existing && existing.opId === inFlightOpId) {
       return { queue: [...current, op], removeFileIds: [] };
     }
-    return coalesce(current, op);
+    // عمليات الأماكن والذرعات تُدمج بمنطقها الخاص، والمصاريف والقفل كما هي.
+    return isMeasurementOp(op) ? coalesceMeasurementOps(current, op) : coalesce(current, op);
   });
   for (const id of result.removeFileIds) await deleteFile(id);
-  rebuildExpenses();
+  rebuildAll();
   renderSyncBar();
   render();
   syncQueue();
@@ -543,7 +629,45 @@ async function uploadQueuedInvoice(op) {
 }
 
 async function applyOpToServer(op) {
-  if (op.kind === 'section-lock') {
+  if (op.kind === 'spaces-seed') {
+    const { error } = await supabase.from('house_measurement_seed')
+      .upsert({ user_id: user.id }, { onConflict: 'user_id' });
+    if (error) throw error;
+    spacesSeededOnServer = true;
+    return {};
+  } else if (op.kind === 'space-insert') {
+    // upsert بمعرف العميل نفسه: إعادة الإرسال لا تكرر المكان أبداً.
+    const { error } = await supabase.from('house_measurement_spaces')
+      .upsert(op.payload, { onConflict: 'id' });
+    if (error) throw error;
+    return op.payload;
+  } else if (op.kind === 'space-update') {
+    const { error } = await supabase.from('house_measurement_spaces')
+      .update(op.payload).eq('id', op.expenseId);
+    if (error) throw error;
+    return op.payload;
+  } else if (op.kind === 'space-delete') {
+    // الحذف المتسلسل في قاعدة البيانات يحذف ذرعات المكان معه.
+    const { error } = await supabase.from('house_measurement_spaces')
+      .delete().eq('id', op.expenseId);
+    if (error) throw error;
+    return {};
+  } else if (op.kind === 'measurement-insert') {
+    const { error } = await supabase.from('house_measurements')
+      .upsert(op.payload, { onConflict: 'id' });
+    if (error) throw error;
+    return op.payload;
+  } else if (op.kind === 'measurement-update') {
+    const { error } = await supabase.from('house_measurements')
+      .update(op.payload).eq('id', op.expenseId);
+    if (error) throw error;
+    return op.payload;
+  } else if (op.kind === 'measurement-delete') {
+    const { error } = await supabase.from('house_measurements')
+      .delete().eq('id', op.expenseId);
+    if (error) throw error;
+    return {};
+  } else if (op.kind === 'section-lock') {
     // upsert على (المستخدم، القسم): إعادة الإرسال لا تكرر الصف أبداً.
     const { error } = await supabase.from('house_section_locks').upsert({
       user_id: user.id,
@@ -641,6 +765,12 @@ async function syncQueueInner(manual = false, { skipProbe = false } = {}) {
       // التطبيق بين الحفظ والحذف أُعيد تطبيق العملية بأمان دون تكرار.
       serverExpenses = mergeAppliedOp(serverExpenses, expenses, op, resultPayload);
       await setMeta(`cache:${user.id}`, serverExpenses);
+      if (isMeasurementOp(op)) {
+        ({ spaces: serverSpaces, measurements: serverMeasurements } =
+          mergeAppliedMeasurementOp(serverSpaces, serverMeasurements, op, resultPayload));
+        await setMeta(`spaces:${user.id}`, serverSpaces);
+        await setMeta(`measurements:${user.id}`, serverMeasurements);
+      }
       if (op.kind === 'section-lock') {
         // تثبيت حالة القفل محلياً قبل حذف العملية من الطابور حتى لا
         // يومض تبويب القسم ظاهراً لحظة بين المزامنة والجلب التالي.
@@ -651,7 +781,7 @@ async function syncQueueInner(manual = false, { skipProbe = false } = {}) {
       inFlightOpId = null;
       if (op.fileId) await deleteFile(op.fileId);
       retryDelay = 5000;
-      rebuildExpenses();
+      rebuildAll();
       renderSyncBar();
       render();
     }
@@ -742,6 +872,8 @@ function render() {
   $('#main-view').classList.toggle('home-view', isHome);
   $('#content').classList.toggle('home-content', isHome);
   if (isHome) renderHome();
+  else if (view.name === 'measurements') renderMeasurements();
+  else if (view.name === 'space') renderSpace(view.spaceId);
   else renderSection(view.section);
   renderBottomNav();
   renderSyncBar();
@@ -753,6 +885,11 @@ function render() {
   if (modalState?.kind === 'details' && modalState.mode === 'view') {
     const fresh = expenses.find((e) => e.id === modalState.id);
     if (fresh) openDetails(fresh);
+    else closeModal();
+  }
+  if (modalState?.kind === 'measurement-details' && modalState.mode === 'view') {
+    const fresh = measurements.find((m) => m.id === modalState.id);
+    if (fresh) openMeasurementDetails(fresh);
     else closeModal();
   }
 }
@@ -770,6 +907,13 @@ function renderBottomNav() {
       icon: ICONS[s.key],
       active: view.name === 'section' && view.section === s.key,
     })),
+    // الذرعات تبويب خامس بجانب التشطيب، وليست قابلة للقفل.
+    {
+      key: 'measurements',
+      name: 'الذرعات',
+      icon: ICONS.measurements,
+      active: view.name === 'measurements' || view.name === 'space',
+    },
   ];
   nav.style.gridTemplateColumns = `repeat(${tabs.length}, 1fr)`;
   nav.innerHTML = tabs.map((t) =>
@@ -781,7 +925,9 @@ function renderBottomNav() {
     b.addEventListener('click', () => {
       view = b.dataset.navTab === 'home'
         ? { name: 'home' }
-        : { name: 'section', section: b.dataset.navTab };
+        : b.dataset.navTab === 'measurements'
+          ? { name: 'measurements' }
+          : { name: 'section', section: b.dataset.navTab };
       filterType = 'all';
       searchText = '';
       formType = 'materials';
@@ -1361,6 +1507,448 @@ async function openInvoice(e, download) {
   window.open(data.signedUrl, '_blank', 'noopener');
 }
 
+// ===== قسم الذرعات =====
+// أماكن معزولة وداخل كل مكان ذرعاته، بمجاميع كل نوع عمل في البيت كله
+// لشراء المادة مرة واحدة. الكلفة التقديرية للاطلاع فقط ولا تنضاف
+// للمصاريف ولا تمس إجمالياتها أبداً.
+
+const spaceMeasurements = (spaceId) => measurements.filter((m) => m.space_id === spaceId);
+const spaceById = (id) => spaces.find((s) => s.id === id);
+
+function spaceDimsText(space) {
+  if (space.length_m && space.width_m) return `${fmtDim(space.length_m)} × ${fmtDim(space.width_m)} م`;
+  if (space.length_m) return `طول ${fmtDim(space.length_m)} م`;
+  if (space.width_m) return `عرض ${fmtDim(space.width_m)} م`;
+  return 'بلا أبعاد مثبتة';
+}
+
+function renderMeasurements() {
+  const byType = totalsByWorkType(measurements);
+  const grand = measurementTotals(measurements);
+  $('#content').innerHTML = `
+    <div class="back-row"><h2>الذرعات</h2></div>
+    <section class="card">
+      <div class="sec-total-head">
+        <h2>مجموع كل نوع في البيت كله</h2>
+        <button class="pdf-btn" id="pdf-measurements" type="button">تقرير PDF</button>
+      </div>
+      ${byType.length ? `<div class="measure-type-totals">${byType.map((t) => `
+        <div class="measure-type-row">
+          <span class="measure-type-name">${esc(t.name)} <span class="muted">(${t.count})</span></span>
+          <span class="measure-type-nums">صافية <b>${fmtArea(t.net)} م2</b> · شراء <b>${fmtArea(t.purchase)} م2</b>${t.pricedCount ? ` · كلفة <b>${fmt(t.cost)} دينار</b>` : ''}</span>
+        </div>`).join('')}</div>
+      <p class="muted measure-grand">المجموع: صافية ${fmtArea(grand.net)} م2 · كمية شراء ${fmtArea(grand.purchase)} م2${grand.pricedCount ? ` · كلفة تقديرية ${fmt(grand.cost)} دينار` : ''}</p>`
+      : '<p class="muted">لا ذرعات بعد. افتح أي مكان وثبّت ذرعاته، وستظهر هنا مجاميع كل نوع في البيت كله.</p>'}
+      <button class="add-btn" id="open-add-space" type="button">+ مكان جديد</button>
+    </section>
+    <section class="list-wrap">
+      <div class="list-head"><h2>الأماكن</h2><span class="list-count">${spaces.length} مكان</span></div>
+      ${spaces.length ? spaces.map((space) => {
+        const list = spaceMeasurements(space.id);
+        const t = measurementTotals(list);
+        return `<article class="expense measure-space" role="button" tabindex="0" data-open-space="${space.id}" aria-label="ذرعات ${esc(space.name)}">
+          <span class="exp-icon">${ICONS.measurements}</span>
+          <div class="exp-main">
+            <div class="desc-row">
+              <span class="desc">${esc(space.name)}</span>
+              ${space._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
+            </div>
+            <div class="meta">${spaceDimsText(space)} · ${t.count} ذرعة${t.count ? ` · صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2` : ''}${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}</div>
+          </div>
+          <div class="amt">${t.count ? fmtArea(t.purchase) : '—'}<small>م2 شراء</small></div>
+        </article>`;
+      }).join('') : '<div class="empty card">لا أماكن بعد</div>'}
+    </section>`;
+  $('#pdf-measurements').addEventListener('click', () => exportMeasurementsPdf());
+  $('#open-add-space').addEventListener('click', () => openSpaceModal());
+  document.querySelectorAll('[data-open-space]').forEach((card) => {
+    const open = () => {
+      view = { name: 'space', spaceId: card.dataset.openSpace };
+      setStatus('');
+      render();
+      window.scrollTo({ top: 0 });
+    };
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+    });
+  });
+}
+
+function measurementHtml(m) {
+  const c = calcMeasurement(m);
+  const secondLabel = isWallType(m.work_type) ? 'ارتفاع' : 'عرض';
+  return `<article class="expense measure-item" role="button" tabindex="0" data-open-measurement="${m.id}" aria-label="تفاصيل ذرعة ${esc(workTypeName(m))}">
+    <span class="exp-icon">${ICONS.measurements}</span>
+    <div class="exp-main">
+      <div class="desc-row">
+        <span class="desc">${esc(workTypeName(m))}</span>
+        <span class="type-chip">${statusName(m.status)}</span>
+        ${m._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
+      </div>
+      <div class="meta">طول ${fmtDim(m.length_m)} × ${secondLabel} ${fmtDim(m.width_m)} م${c.opening ? ` · خصم فتحة ${fmtArea(c.opening)} م2` : ''} · صافية ${fmtArea(c.net)} م2${Number(m.waste_percent) ? ` · زيادة ${fmtDim(m.waste_percent)}%` : ''}${c.cost !== null ? ` · كلفة ${fmt(c.cost)} دينار` : ''}${m.note ? ' · ' + esc(m.note) : ''}</div>
+    </div>
+    <div class="amt">${fmtArea(c.purchase)}<small>م2 شراء</small></div>
+  </article>`;
+}
+
+function renderSpace(spaceId) {
+  const space = spaceById(spaceId);
+  if (!space) {
+    view = { name: 'measurements' };
+    renderMeasurements();
+    return;
+  }
+  const list = spaceMeasurements(space.id);
+  const t = measurementTotals(list);
+  const byType = totalsByWorkType(list);
+  $('#content').innerHTML = `
+    <div class="back-row">
+      <button type="button" class="ghost" id="back-measurements">→ الذرعات</button>
+      <h2>${esc(space.name)}</h2>
+    </div>
+    <section class="card">
+      <div class="sec-total-head">
+        <h2>${esc(space.name)}: ${spaceDimsText(space)}</h2>
+        <button class="pdf-btn" id="pdf-space" type="button">تقرير PDF</button>
+      </div>
+      ${byType.length ? `<div class="measure-type-totals">${byType.map((row) => `
+        <div class="measure-type-row">
+          <span class="measure-type-name">${esc(row.name)} <span class="muted">(${row.count})</span></span>
+          <span class="measure-type-nums">صافية <b>${fmtArea(row.net)} م2</b> · شراء <b>${fmtArea(row.purchase)} م2</b>${row.pricedCount ? ` · كلفة <b>${fmt(row.cost)} دينار</b>` : ''}</span>
+        </div>`).join('')}</div>
+      <p class="muted measure-grand">مجموع ${esc(space.name)}: صافية ${fmtArea(t.net)} م2 · كمية شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة تقديرية ${fmt(t.cost)} دينار` : ''}</p>`
+      : '<p class="muted">لا ذرعات في هذا المكان بعد.</p>'}
+      <div class="measure-space-actions">
+        <button class="add-btn" id="open-add-measurement" type="button">+ ذرعة جديدة</button>
+        <button type="button" class="ghost" id="edit-space">تعديل المكان</button>
+        <button type="button" class="ghost measure-delete-space" id="delete-space">حذف المكان</button>
+      </div>
+    </section>
+    <section class="list-wrap">
+      <div class="list-head"><h2>ذرعات ${esc(space.name)}</h2><span class="list-count">${list.length} ذرعة</span></div>
+      ${list.length ? list.map(measurementHtml).join('') : '<div class="empty card">لا ذرعات مسجلة هنا بعد</div>'}
+    </section>`;
+  $('#back-measurements').addEventListener('click', () => {
+    view = { name: 'measurements' };
+    setStatus('');
+    render();
+    window.scrollTo({ top: 0 });
+  });
+  $('#pdf-space').addEventListener('click', () => exportMeasurementsPdf(space));
+  $('#open-add-measurement').addEventListener('click', () => openMeasurementModal(space));
+  $('#edit-space').addEventListener('click', () => openSpaceModal(space));
+  $('#delete-space').addEventListener('click', () => confirmDeleteSpace(space));
+  document.querySelectorAll('[data-open-measurement]').forEach((card) => {
+    const open = () => openMeasurementDetails(measurements.find((m) => m.id === card.dataset.openMeasurement));
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+    });
+  });
+}
+
+const parseDimInput = (value) => {
+  const clean = normalizeAmountText(value).replace(/,/g, '').trim();
+  return clean === '' || clean === '.' ? null : Number(clean);
+};
+
+function openSpaceModal(space = null) {
+  const editing = Boolean(space);
+  openModal(`
+    <h2>${editing ? 'تعديل المكان' : 'مكان جديد'}</h2>
+    <form id="space-form">
+      <label>اسم المكان
+        <span class="voice-field"><input id="sp-name" required placeholder="مثال: حمام" value="${esc(space?.name || '')}">${micBtnHtml('sp-name', 'text', 'لاسم المكان')}</span>
+      </label>
+      <div class="two">
+        <label>الطول (متر)<input id="sp-length" type="text" inputmode="decimal" autocomplete="off" placeholder="اختياري" value="${space?.length_m ? fmtDim(space.length_m) : ''}"></label>
+        <label>العرض (متر)<input id="sp-width" type="text" inputmode="decimal" autocomplete="off" placeholder="اختياري" value="${space?.width_m ? fmtDim(space.width_m) : ''}"></label>
+      </div>
+      <p class="muted">الأبعاد اختيارية، وتُملأ وحدها عند إضافة ذرعة جديدة في هذا المكان.</p>
+      <p class="voice-status" id="sp-voice-status" role="status"></p>
+      <p class="error" id="space-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="space-cancel">إلغاء</button>
+        <button class="primary" type="submit" id="space-save">${editing ? 'حفظ' : 'إضافة المكان'}</button>
+      </div>
+    </form>`);
+  bindVoiceButtons('sp-voice-status');
+  $('#space-cancel').addEventListener('click', closeModal);
+  $('#space-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = $('#space-save');
+    btn.disabled = true;
+    try {
+      const input = {
+        name: $('#sp-name').value.trim(),
+        length_m: parseDimInput($('#sp-length').value),
+        width_m: parseDimInput($('#sp-width').value),
+      };
+      const error = validateSpace(input);
+      if (error) throw new Error(error);
+      if (editing) {
+        await enqueue(newOp('space-update', space.id, input));
+      } else {
+        const id = crypto.randomUUID();
+        const sortOrder = spaces.reduce((max, s) => Math.max(max, Number(s.sort_order) || 0), -1) + 1;
+        await enqueue(newOp('space-insert', id, {
+          id, user_id: user.id, ...input, sort_order: sortOrder,
+          created_at: new Date().toISOString(),
+        }));
+      }
+      closeModal();
+      setStatus(isOnline()
+        ? 'تم حفظ المكان وجارٍ تثبيته في قاعدة البيانات'
+        : 'حُفظ المكان على الجهاز وسيُزامن عند عودة الإنترنت');
+    } catch (err) {
+      $('#space-error').textContent = 'تعذر الحفظ: ' + err.message;
+      btn.disabled = false;
+    }
+  });
+  $('#sp-name').focus();
+}
+
+function confirmDeleteSpace(space) {
+  const count = spaceMeasurements(space.id).length;
+  openModal(`
+    <h2>حذف مكان ${esc(space.name)} نهائياً؟</h2>
+    <p>سيُحذف المكان${count ? ` وذرعاته الـ${count} كلها` : ''} نهائياً ولا يمكن التراجع.</p>
+    <div class="actions">
+      <button type="button" id="dsp-cancel">إلغاء</button>
+      <button class="danger" type="button" id="dsp-confirm">إي، احذف نهائياً</button>
+    </div>`);
+  $('#dsp-cancel').addEventListener('click', closeModal);
+  $('#dsp-confirm').addEventListener('click', async () => {
+    try {
+      await enqueue(newOp('space-delete', space.id, { space_id: space.id }));
+      view = { name: 'measurements' };
+      closeModal();
+      render();
+      setStatus(isOnline()
+        ? 'تم حذف المكان وجارٍ مزامنة الحذف'
+        : 'حُذف المكان على الجهاز وسيُزامن الحذف عند عودة الإنترنت');
+    } catch (err) { setStatus('تعذر الحذف: ' + err.message, true); }
+  });
+}
+
+// نموذج ذرعة جديدة أو تعديل ذرعة: نوع العمل والأبعاد وخصم الفتحة
+// والزيادة وسعر المتر والحالة والملاحظة، مع حساب حي أثناء الكتابة.
+function openMeasurementModal(space, existing = null) {
+  const editing = Boolean(existing);
+  const initialType = existing?.work_type || 'porcelain_floor';
+  openModal(`
+    <h2>${editing ? 'تعديل الذرعة' : `ذرعة جديدة في ${esc(space.name)}`}</h2>
+    <form id="measurement-form">
+      <label>نوع العمل
+        <select id="m-type">${WORK_TYPES.map((t) =>
+          `<option value="${t.key}" ${t.key === initialType ? 'selected' : ''}>${t.name}</option>`).join('')}</select>
+      </label>
+      <label id="m-custom-wrap" ${initialType === 'custom' ? '' : 'hidden'}>اسم النوع المخصص
+        <span class="voice-field"><input id="m-custom" placeholder="مثال: كاشي عراقي" value="${esc(existing?.custom_type || '')}">${micBtnHtml('m-custom', 'text', 'لاسم النوع')}</span>
+      </label>
+      <div class="two">
+        <label>الطول (متر)<input id="m-length" type="text" inputmode="decimal" autocomplete="off" required value="${existing ? fmtDim(existing.length_m) : (space.length_m ? fmtDim(space.length_m) : '')}"></label>
+        <label><span id="m-width-label">${isWallType(initialType) ? 'الارتفاع' : 'العرض'} (متر)</span><input id="m-width" type="text" inputmode="decimal" autocomplete="off" required value="${existing ? fmtDim(existing.width_m) : (space.width_m ? fmtDim(space.width_m) : '')}"></label>
+      </div>
+      <div class="two">
+        <label>خصم فتحة: طولها (متر)<input id="m-open-length" type="text" inputmode="decimal" autocomplete="off" placeholder="اختياري" value="${existing?.opening_length_m ? fmtDim(existing.opening_length_m) : ''}"></label>
+        <label>خصم فتحة: عرضها (متر)<input id="m-open-width" type="text" inputmode="decimal" autocomplete="off" placeholder="اختياري" value="${existing?.opening_width_m ? fmtDim(existing.opening_width_m) : ''}"></label>
+      </div>
+      <div class="two">
+        <label>زيادة هالك %<input id="m-waste" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="${existing && Number(existing.waste_percent) ? fmtDim(existing.waste_percent) : ''}"></label>
+        <label>سعر المتر (دينار)<input id="m-price" type="text" inputmode="decimal" autocomplete="off" placeholder="اختياري" value="${existing?.unit_price ? formatAmountInput(existing.unit_price) : ''}"></label>
+      </div>
+      <label>الحالة
+        <select id="m-status">${MEASUREMENT_STATUSES.map((s) =>
+          `<option value="${s.key}" ${s.key === (existing?.status || 'planned') ? 'selected' : ''}>${s.name}</option>`).join('')}</select>
+      </label>
+      <label>ملاحظة
+        <span class="voice-field"><input id="m-note" placeholder="اختيارية" value="${esc(existing?.note || '')}">${micBtnHtml('m-note', 'text', 'للملاحظة')}</span>
+      </label>
+      <p class="measure-preview" id="m-preview" role="status"></p>
+      <p class="voice-status" id="m-voice-status" role="status"></p>
+      <p class="error" id="measurement-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="m-cancel">إلغاء</button>
+        <button class="primary" type="submit" id="m-save">${editing ? 'حفظ' : 'تسجيل الذرعة'}</button>
+      </div>
+    </form>`, editing);
+
+  const readInput = () => ({
+    work_type: $('#m-type').value,
+    custom_type: $('#m-type').value === 'custom' ? $('#m-custom').value.trim() : '',
+    length_m: parseDimInput($('#m-length').value),
+    width_m: parseDimInput($('#m-width').value),
+    opening_length_m: parseDimInput($('#m-open-length').value),
+    opening_width_m: parseDimInput($('#m-open-width').value),
+    waste_percent: parseDimInput($('#m-waste').value) ?? 0,
+    unit_price: $('#m-price').value.trim() ? parseAmountInput($('#m-price').value) : null,
+    status: $('#m-status').value,
+    note: $('#m-note').value.trim(),
+  });
+  const preview = () => {
+    const input = readInput();
+    const error = validateMeasurement(input);
+    const box = $('#m-preview');
+    if (error) { box.textContent = ''; return; }
+    const c = calcMeasurement(input);
+    box.innerHTML = `المساحة <b>${fmtArea(c.area)} م2</b>${c.opening ? ` − خصم <b>${fmtArea(c.opening)} م2</b>` : ''} = صافية <b>${fmtArea(c.net)} م2</b> · كمية الشراء <b>${fmtArea(c.purchase)} م2</b>${c.cost !== null ? ` · كلفة تقديرية <b>${fmt(c.cost)} دينار</b>` : ''}`;
+  };
+  $('#m-type').addEventListener('change', () => {
+    const type = $('#m-type').value;
+    $('#m-custom-wrap').hidden = type !== 'custom';
+    $('#m-width-label').textContent = `${isWallType(type) ? 'الارتفاع' : 'العرض'} (متر)`;
+    preview();
+  });
+  ['m-custom', 'm-length', 'm-width', 'm-open-length', 'm-open-width', 'm-waste', 'm-price']
+    .forEach((id) => document.getElementById(id).addEventListener('input', preview));
+  bindAmountInput($('#m-price'));
+  bindVoiceButtons('m-voice-status');
+  preview();
+  $('#m-cancel').addEventListener('click', () => {
+    if (editing) openMeasurementDetails(measurements.find((m) => m.id === existing.id) || existing);
+    else closeModal();
+  });
+  $('#measurement-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = $('#m-save');
+    btn.disabled = true;
+    try {
+      const input = readInput();
+      const error = validateMeasurement(input);
+      if (error) throw new Error(error);
+      if (editing) {
+        await enqueue(newOp('measurement-update', existing.id, { ...input, space_id: existing.space_id }));
+        openMeasurementDetails(measurements.find((m) => m.id === existing.id) || existing);
+      } else {
+        const id = crypto.randomUUID();
+        await enqueue(newOp('measurement-insert', id, {
+          id, user_id: user.id, space_id: space.id, ...input,
+          created_at: new Date().toISOString(),
+        }));
+        closeModal();
+      }
+      setStatus(isOnline()
+        ? 'تم حفظ الذرعة وجارٍ تثبيتها في قاعدة البيانات'
+        : 'حُفظت الذرعة على الجهاز وستُزامن عند عودة الإنترنت');
+    } catch (err) {
+      $('#measurement-error').textContent = 'تعذر الحفظ: ' + err.message;
+      btn.disabled = false;
+    }
+  });
+  $('#m-length').focus();
+}
+
+// نافذة تفاصيل الذرعة: وضع عرض جامد ثم تعديل وحذف، مثل تفاصيل المصروف.
+function openMeasurementDetails(m) {
+  if (!m) return;
+  modalState = { kind: 'measurement-details', id: m.id, mode: 'view' };
+  const space = spaceById(m.space_id);
+  const c = calcMeasurement(m);
+  const secondLabel = isWallType(m.work_type) ? 'الارتفاع' : 'العرض';
+  const row = (label, value) => `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${value}</span></div>`;
+  openModal(`
+    <div class="detail-head">
+      <span class="exp-icon">${ICONS.measurements}</span>
+      <div class="detail-titles">
+        <h2>تفاصيل الذرعة</h2>
+        <div class="detail-sub"><span class="type-chip">${esc(workTypeName(m))}</span><span>${esc(space?.name || '')}</span><span>${statusName(m.status)}</span>${m._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}</div>
+      </div>
+      <button type="button" class="detail-close" id="md-close" aria-label="إغلاق">×</button>
+    </div>
+    <div class="detail-amount">
+      <span class="detail-amount-label">كمية الشراء</span>
+      <span class="detail-amount-value">${fmtArea(c.purchase)} <small>م2</small></span>
+    </div>
+    <div class="detail-rows">
+      ${row('المكان', esc(space?.name || '—'))}
+      ${row('نوع العمل', esc(workTypeName(m)))}
+      ${row('الطول', `${fmtDim(m.length_m)} متر`)}
+      ${row(secondLabel, `${fmtDim(m.width_m)} متر`)}
+      ${row('المساحة', `${fmtArea(c.area)} م2`)}
+      ${row('خصم الفتحة', c.opening ? `${fmtDim(m.opening_length_m)} × ${fmtDim(m.opening_width_m)} = ${fmtArea(c.opening)} م2` : 'لا يوجد')}
+      ${row('المساحة الصافية', `${fmtArea(c.net)} م2`)}
+      ${row('زيادة الهالك', `${fmtDim(m.waste_percent || 0)}%`)}
+      ${row('كمية الشراء', `${fmtArea(c.purchase)} م2`)}
+      ${row('سعر المتر', m.unit_price !== null && m.unit_price !== undefined ? `${fmt(m.unit_price)} دينار` : '—')}
+      ${row('الكلفة التقديرية', c.cost !== null ? `${fmt(c.cost)} دينار` : '—')}
+      ${row('الحالة', statusName(m.status))}
+      ${row('الملاحظة', m.note ? esc(m.note) : '—')}
+      ${row('المزامنة', m._pending ? 'بانتظار المزامنة' : 'مثبتة في قاعدة البيانات')}
+    </div>
+    <div class="detail-actions">
+      <button type="button" class="primary" id="md-edit">تعديل</button>
+      <button type="button" class="detail-delete" id="md-delete">حذف</button>
+      <button type="button" id="md-cancel">إلغاء</button>
+    </div>`, true);
+  const fresh = () => measurements.find((x) => x.id === m.id) || m;
+  $('#md-close').addEventListener('click', closeModal);
+  $('#md-cancel').addEventListener('click', closeModal);
+  $('#md-edit').addEventListener('click', () => {
+    modalState = { kind: 'measurement-details', id: m.id, mode: 'edit' };
+    openMeasurementModal(spaceById(fresh().space_id) || space, fresh());
+  });
+  $('#md-delete').addEventListener('click', () => confirmDeleteMeasurement(fresh()));
+}
+
+function confirmDeleteMeasurement(m) {
+  if (!m) return;
+  const space = spaceById(m.space_id);
+  openModal(`
+    <h2>حذف الذرعة نهائياً؟</h2>
+    <p><b>${esc(workTypeName(m))}</b> في ${esc(space?.name || '')}</p>
+    <p>الحذف نهائي ولا يمكن التراجع عنه.</p>
+    <div class="actions">
+      <button type="button" id="dm-cancel">إلغاء</button>
+      <button class="danger" type="button" id="dm-confirm">إي، احذف نهائياً</button>
+    </div>`);
+  $('#dm-cancel').addEventListener('click', () =>
+    openMeasurementDetails(measurements.find((x) => x.id === m.id) || m));
+  $('#dm-confirm').addEventListener('click', async () => {
+    try {
+      await enqueue(newOp('measurement-delete', m.id, { space_id: m.space_id }));
+      closeModal();
+      setStatus(isOnline()
+        ? 'تم حذف الذرعة وجارٍ مزامنة الحذف'
+        : 'حُذفت الذرعة على الجهاز وسيُزامن الحذف عند عودة الإنترنت');
+    } catch (err) { setStatus('تعذر الحذف: ' + err.message, true); }
+  });
+}
+
+// تصدير PDF للذرعات كلها أو لمكان واحد عبر نافذة طباعة المتصفح.
+function exportMeasurementsPdf(onlySpace = null) {
+  const chosenSpaces = onlySpace ? [onlySpace] : spaces;
+  const chosen = onlySpace ? spaceMeasurements(onlySpace.id) : measurements;
+  const grand = measurementTotals(chosen);
+  const byType = totalsByWorkType(chosen);
+  const rowsFor = (space) => spaceMeasurements(space.id).map((m) => {
+    const c = calcMeasurement(m);
+    return `<tr>
+      <td>${esc(space.name)}</td><td>${esc(workTypeName(m))}</td>
+      <td>${fmtDim(m.length_m)} × ${fmtDim(m.width_m)}</td>
+      <td>${c.opening ? fmtArea(c.opening) : '—'}</td>
+      <td>${fmtArea(c.net)}</td><td>${fmtDim(m.waste_percent || 0)}%</td>
+      <td>${fmtArea(c.purchase)}</td>
+      <td>${m.unit_price !== null && m.unit_price !== undefined ? fmt(m.unit_price) : '—'}</td>
+      <td>${c.cost !== null ? fmt(c.cost) : '—'}</td>
+      <td>${statusName(m.status)}</td><td>${esc(m.note || '')}</td></tr>`;
+  }).join('');
+  const spaceSubtotals = chosenSpaces.map((space) => {
+    const t = measurementTotals(spaceMeasurements(space.id));
+    return `<p>مجموع ${esc(space.name)}: صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}</p>`;
+  }).join('');
+  $('#print-report').innerHTML = `
+    <h1>${onlySpace ? `تقرير ذرعات ${esc(onlySpace.name)}` : 'تقرير ذرعات بناء البيت'}</h1>
+    <p>تاريخ التقرير: ${today()}</p>
+    <p class="sum">المجموع: صافية ${fmtArea(grand.net)} م2 · كمية شراء ${fmtArea(grand.purchase)} م2${grand.pricedCount ? ` · كلفة تقديرية ${fmt(grand.cost)} دينار` : ''}</p>
+    ${byType.map((t) => `<p>مجموع ${esc(t.name)}: صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}</p>`).join('')}
+    ${onlySpace ? '' : spaceSubtotals}
+    <table><thead><tr><th>المكان</th><th>نوع العمل</th><th>الأبعاد (متر)</th><th>خصم فتحة (م2)</th><th>صافية (م2)</th><th>زيادة</th><th>شراء (م2)</th><th>سعر المتر</th><th>الكلفة</th><th>الحالة</th><th>ملاحظة</th></tr></thead>
+    <tbody>${chosenSpaces.map(rowsFor).join('') || '<tr><td colspan="11">لا ذرعات</td></tr>'}</tbody></table>`;
+  window.print();
+}
+
 function exportPdf(title, list) {
   const t = totals(list);
   const rows = [...list]
@@ -1386,8 +1974,10 @@ async function showApp(sessionUser, isAuthenticated = true) {
     queue = await loadQueue();
     serverExpenses = (await getMeta(`cache:${user.id}`)) || [];
     serverLocks = (await getMeta(`locks:${user.id}`)) || {};
+    serverSpaces = (await getMeta(`spaces:${user.id}`)) || [];
+    serverMeasurements = (await getMeta(`measurements:${user.id}`)) || [];
     await setMeta('lastUserId', user.id);
-    rebuildExpenses();
+    rebuildAll();
     render();
     setConnectivity(browserSaysOnline() ? 'checking' : 'offline');
     const reachable = await verifyConnectivity({ force: true, syncAfter: false });
@@ -1409,6 +1999,11 @@ function showLogin() {
   expenses = [];
   serverExpenses = [];
   serverLocks = {};
+  spaces = [];
+  serverSpaces = [];
+  measurements = [];
+  serverMeasurements = [];
+  spacesSeededOnServer = false;
   lockMenuOpen = false;
   document.body.classList.remove('home-fixed');
   $('#main-view').hidden = true;
@@ -1443,6 +2038,8 @@ $('#logout-btn').addEventListener('click', async () => {
   if (uid) {
     await setMeta(`cache:${uid}`, null);
     await setMeta(`locks:${uid}`, null);
+    await setMeta(`spaces:${uid}`, null);
+    await setMeta(`measurements:${uid}`, null);
     await setMeta('lastUserId', null);
   }
   showLogin();
