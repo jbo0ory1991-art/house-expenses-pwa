@@ -11,7 +11,7 @@ import {
   WORK_TYPES, MEASUREMENT_STATUSES, DEFAULT_SPACES,
   workTypeName, statusName, isWallType, deterministicId,
   calcMeasurement, validateMeasurement, validateSpace,
-  measurementTotals, totalsByWorkType,
+  measurementTotals, totalsByWorkType, surfaceTotals,
   applySpaceOps, applyMeasurementOps, coalesceMeasurementOps,
   mergeAppliedMeasurementOp, isMeasurementOp,
 } from './measurements.js';
@@ -1524,7 +1524,6 @@ function spaceDimsText(space) {
 
 function renderMeasurements() {
   const byType = totalsByWorkType(measurements);
-  const grand = measurementTotals(measurements);
   $('#content').innerHTML = `
     <div class="back-row"><h2>الذرعات</h2></div>
     <section class="card">
@@ -1534,18 +1533,16 @@ function renderMeasurements() {
       </div>
       ${byType.length ? `<div class="measure-type-totals">${byType.map((t) => `
         <div class="measure-type-row">
-          <span class="measure-type-name">${esc(t.name)} <span class="muted">(${t.count})</span></span>
-          <span class="measure-type-nums">صافية <b>${fmtArea(t.net)} م2</b> · شراء <b>${fmtArea(t.purchase)} م2</b>${t.pricedCount ? ` · كلفة <b>${fmt(t.cost)} دينار</b>` : ''}</span>
-        </div>`).join('')}</div>
-      <p class="muted measure-grand">المجموع: صافية ${fmtArea(grand.net)} م2 · كمية شراء ${fmtArea(grand.purchase)} م2${grand.pricedCount ? ` · كلفة تقديرية ${fmt(grand.cost)} دينار` : ''}</p>`
+          <span class="measure-type-name">${esc(t.name)}</span>
+          <span class="measure-type-nums"><b>${fmtArea(t.purchase)} م2</b></span>
+        </div>`).join('')}</div>`
       : '<p class="muted">لا ذرعات بعد. افتح أي مكان وثبّت ذرعاته، وستظهر هنا مجاميع كل نوع في البيت كله.</p>'}
       <button class="add-btn" id="open-add-space" type="button">+ مكان جديد</button>
     </section>
     <section class="list-wrap">
       <div class="list-head"><h2>الأماكن</h2><span class="list-count">${spaces.length} مكان</span></div>
       ${spaces.length ? spaces.map((space) => {
-        const list = spaceMeasurements(space.id);
-        const t = measurementTotals(list);
+        const surfaces = surfaceTotals(spaceMeasurements(space.id));
         return `<article class="expense measure-space" role="button" tabindex="0" data-open-space="${space.id}" aria-label="ذرعات ${esc(space.name)}">
           <span class="exp-icon">${ICONS.measurements}</span>
           <div class="exp-main">
@@ -1553,9 +1550,10 @@ function renderMeasurements() {
               <span class="desc">${esc(space.name)}</span>
               ${space._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
             </div>
-            <div class="meta">${spaceDimsText(space)} · ${t.count} ذرعة${t.count ? ` · صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2` : ''}${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}</div>
+            ${surfaces.length ? `<div class="measure-surface-lines">${surfaces.map((s) => `
+              <div class="measure-surface-line"><span>${s.name}</span><b>${fmtArea(s.purchase)} م2</b></div>`).join('')}
+            </div>` : '<div class="meta">لا ذرعات بعد</div>'}
           </div>
-          <div class="amt">${t.count ? fmtArea(t.purchase) : '—'}<small>م2 شراء</small></div>
         </article>`;
       }).join('') : '<div class="empty card">لا أماكن بعد</div>'}
     </section>`;

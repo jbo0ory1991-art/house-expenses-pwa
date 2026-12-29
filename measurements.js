@@ -159,6 +159,46 @@ export function totalsByWorkType(list) {
     (order.get(a.key) ?? 99) - (order.get(b.key) ?? 99) || a.name.localeCompare(b.name, 'ar'));
 }
 
+// تصنيف سطح الذرعة للعرض الخارجي البسيط فقط: أرضي أو جداري أو أخرى،
+// حتى لا تُدمج مساحة الجداري مع الأرضي في رقم واحد على بطاقة المكان.
+export const SURFACE_CATEGORIES = [
+  { key: 'floor', name: 'أرضي' },
+  { key: 'wall', name: 'جداري' },
+  { key: 'other', name: 'أخرى' },
+];
+
+const normalizeArabic = (text) => String(text || '')
+  .replace(/[إأآ]/g, 'ا')
+  .replace(/ى/g, 'ي')
+  .replace(/ة/g, 'ه')
+  .trim();
+
+export function surfaceCategory(m) {
+  if (m?.work_type === 'porcelain_floor' || m?.work_type === 'ceramic_floor') return 'floor';
+  if (m?.work_type === 'ceramic_wall' || m?.work_type === 'plaster' || m?.work_type === 'paint') return 'wall';
+  if (m?.work_type === 'custom') {
+    const name = normalizeArabic(m.custom_type);
+    const floorAt = name.indexOf('ارضي');
+    const wallAt = name.indexOf('جداري');
+    if (floorAt >= 0 && (wallAt < 0 || floorAt < wallAt)) return 'floor';
+    if (wallAt >= 0) return 'wall';
+  }
+  return 'other';
+}
+
+// مجاميع كمية الشراء منفصلة لكل صنف سطح، للأصناف الموجودة فعلاً فقط.
+export function surfaceTotals(list) {
+  const byKey = new Map();
+  for (const m of list || []) {
+    const key = surfaceCategory(m);
+    if (!byKey.has(key)) byKey.set(key, { key, purchase: 0 });
+    byKey.get(key).purchase += calcMeasurement(m).purchase;
+  }
+  return SURFACE_CATEGORIES
+    .filter((c) => byKey.has(c.key))
+    .map((c) => ({ ...c, purchase: byKey.get(c.key).purchase }));
+}
+
 const SPACE_KINDS = ['space-insert', 'space-update', 'space-delete'];
 const MEASUREMENT_KINDS = ['measurement-insert', 'measurement-update', 'measurement-delete'];
 export const MEASUREMENT_OP_KINDS = [...SPACE_KINDS, ...MEASUREMENT_KINDS, 'spaces-seed'];

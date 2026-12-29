@@ -291,6 +291,9 @@ body.home-fixed .wrap{height:100dvh;padding:10px 12px calc(84px + env(safe-area-
 .measure-type-nums{text-align:left;color:var(--muted)}
 .measure-type-nums b{color:var(--ink)}
 .measure-grand{margin:9px 2px 0;font-weight:700;color:var(--accent-dark)}
+.measure-surface-lines{display:grid;gap:1px;margin-top:2px}
+.measure-surface-line{display:flex;align-items:baseline;justify-content:space-between;gap:10px;color:var(--muted);font-size:12px;line-height:1.45}
+.measure-surface-line b{color:var(--accent-dark);font-size:13px;white-space:nowrap}
 .measure-space-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
 .measure-space-actions .add-btn{margin-top:0}
 .measure-delete-space{color:var(--red)}

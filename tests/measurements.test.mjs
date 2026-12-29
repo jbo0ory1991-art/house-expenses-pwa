@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SPACES, deterministicId, calcMeasurement, validateMeasurement,
   validateSpace, measurementTotals, totalsByWorkType, workTypeName,
+  surfaceCategory, surfaceTotals,
   applySpaceOps, applyMeasurementOps, coalesceMeasurementOps,
   mergeAppliedMeasurementOp,
 } from '../measurements.js';
@@ -112,6 +113,43 @@ check('مجموع كل نوع عمل في البيت كله والمخصص با�
   assert.equal(custom.count, 2);
   near(custom.net, 7);
   assert.equal(workTypeName(sample[3]), 'كاشي عراقي');
+});
+
+// العرض الخارجي البسيط: أرضي وجداري منفصلين لا مدمجين.
+check('تصنيف السطح: أرضي وجداري وأخرى', () => {
+  assert.equal(surfaceCategory({ work_type: 'porcelain_floor' }), 'floor');
+  assert.equal(surfaceCategory({ work_type: 'ceramic_floor' }), 'floor');
+  assert.equal(surfaceCategory({ work_type: 'ceramic_wall' }), 'wall');
+  assert.equal(surfaceCategory({ work_type: 'plaster' }), 'wall');
+  assert.equal(surfaceCategory({ work_type: 'paint' }), 'wall');
+  assert.equal(surfaceCategory({ work_type: 'insulation' }), 'other');
+  assert.equal(surfaceCategory({ work_type: 'skirting' }), 'other');
+});
+check('تصنيف السطح: المخصص بكلمته مع تطبيع الهمزة', () => {
+  assert.equal(surfaceCategory({ work_type: 'custom', custom_type: 'كاشي أرضي' }), 'floor');
+  assert.equal(surfaceCategory({ work_type: 'custom', custom_type: 'كاشي ارضي' }), 'floor');
+  assert.equal(surfaceCategory({ work_type: 'custom', custom_type: 'حجر جداري' }), 'wall');
+  assert.equal(surfaceCategory({ work_type: 'custom', custom_type: 'كاشي عراقي' }), 'other');
+});
+check('بطاقة الحمام الخارجية: أرضي 3.92 وجداري 3.92 منفصلين لا 7.84', () => {
+  const rows = surfaceTotals([
+    { work_type: 'ceramic_floor', length_m: 1.4, width_m: 2.8, waste_percent: 0 },
+    { work_type: 'ceramic_wall', length_m: 1.4, width_m: 2.8, waste_percent: 0 },
+  ]);
+  assert.deepEqual(rows.map((r) => r.name), ['أرضي', 'جداري']);
+  near(rows[0].purchase, 3.92);
+  near(rows[1].purchase, 3.92);
+});
+check('مجاميع السطح: كمية الشراء مع الهالك وأخرى عند وجودها فقط', () => {
+  const rows = surfaceTotals([
+    { work_type: 'porcelain_floor', length_m: 3.8, width_m: 6.6, waste_percent: 0 },
+    { work_type: 'porcelain_floor', length_m: 2, width_m: 2, waste_percent: 10 },
+    { work_type: 'insulation', length_m: 1.4, width_m: 2.8, waste_percent: 0 },
+  ]);
+  assert.deepEqual(rows.map((r) => r.key), ['floor', 'other']);
+  near(rows[0].purchase, 25.08 + 4.4);
+  near(rows[1].purchase, 3.92);
+  assert.deepEqual(surfaceTotals([]), []);
 });
 
 // بذر الأماكن الجاهزة من الخارطة.
