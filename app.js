@@ -1534,7 +1534,7 @@ function renderMeasurements() {
       ${byType.length ? `<div class="measure-type-totals">${byType.map((t) => `
         <div class="measure-type-row">
           <span class="measure-type-name">${esc(t.name)}</span>
-          <span class="measure-type-nums"><b>${fmtArea(t.purchase)} م2</b></span>
+          <span class="measure-type-nums"><b>${fmtArea(t.purchase)} <span class="measure-unit">م2</span></b></span>
         </div>`).join('')}</div>`
       : '<p class="muted">لا ذرعات بعد. افتح أي مكان وثبّت ذرعاته، وستظهر هنا مجاميع كل نوع في البيت كله.</p>'}
       <button class="add-btn" id="open-add-space" type="button">+ مكان جديد</button>
@@ -1553,7 +1553,7 @@ function renderMeasurements() {
             ${surfaces.length ? `<div class="measure-surface-row">${['wall', 'other', 'floor'].map((key) => {
               const s = surfaces.find((x) => x.key === key);
               return s
-                ? `<span class="measure-surface-item is-${key}"><span>${s.name}</span><b dir="ltr">${fmtArea(s.purchase)} م2</b></span>`
+                ? `<span class="measure-surface-item is-${key}"><span>${s.name}</span><b dir="ltr">${fmtArea(s.purchase)} <span class="measure-unit">م2</span></b></span>`
                 : `<span class="measure-surface-item is-${key} is-empty" aria-hidden="true"></span>`;
             }).join('')}
             </div>` : '<div class="meta">لا ذرعات بعد</div>'}

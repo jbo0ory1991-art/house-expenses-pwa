@@ -298,6 +298,8 @@ body.home-fixed .wrap{height:100dvh;padding:10px 12px calc(84px + env(safe-area-
 .measure-surface-item.is-other{justify-self:center}
 .measure-surface-item.is-floor{justify-self:end}
 .measure-surface-item b{color:var(--accent-dark);font-size:12.5px;white-space:nowrap}
+/* وحدة م2 خافتة بلون كلمتي جداري/أرضي حتى لا تختلط بالعدد */
+.measure-unit{color:var(--muted);font-weight:400;font-size:11.5px}
 .measure-space-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
 .measure-space-actions .add-btn{margin-top:0}
 .measure-delete-space{color:var(--red)}
