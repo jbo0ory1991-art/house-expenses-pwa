@@ -6,7 +6,8 @@ import {
   DEFAULT_SPACES, deterministicId, calcMeasurement, validateMeasurement,
   validateSpace, measurementTotals, totalsByWorkType, workTypeName,
   surfaceCategory, surfaceTotals,
-  applySpaceOps, applyMeasurementOps, coalesceMeasurementOps,
+  workTypeKey, generalPriceFor, effectivePrice,
+  applySpaceOps, applyMeasurementOps, applyTypePriceOps, coalesceMeasurementOps,
   mergeAppliedMeasurementOp,
 } from '../measurements.js';
 
@@ -246,6 +247,142 @@ check('دمج نتيجة المزامنة يثبت المكان والذرعة �
     op('space-delete', 's1', { space_id: 's1' }), {}));
   assert.equal(spaces.length, 0);
   assert.equal(measurements.length, 0);
+});
+
+// السعر العام لكل نوع عمل والسعر الخاص لكل ذرعة.
+const generalPrices = [
+  { work_type: 'porcelain_floor', unit_price: 15000 },
+  { work_type: 'ceramic_wall', unit_price: 12000 },
+  { work_type: 'custom:كاشي عراقي', unit_price: 9000 },
+];
+check('سعر عام فقط: الكلفة من العام ومصدرها عام', () => {
+  const c = calcMeasurement(
+    { work_type: 'porcelain_floor', length_m: 4, width_m: 4, waste_percent: 0, unit_price: null },
+    generalPrices,
+  );
+  near(c.cost, 16 * 15000);
+  assert.equal(c.priceSource, 'general');
+  assert.equal(c.unitPrice, 15000);
+});
+check('سعر خاص أعلى من العام يتجاوزه وينعكس في كلي النوع', () => {
+  const list = [
+    { work_type: 'porcelain_floor', length_m: 4, width_m: 4, waste_percent: 0, unit_price: null },
+    { work_type: 'porcelain_floor', length_m: 1.4, width_m: 2.8, waste_percent: 0, unit_price: 18000 },
+  ];
+  const row = totalsByWorkType(list, generalPrices).find((r) => r.key === 'porcelain_floor');
+  near(row.cost, 16 * 15000 + 3.92 * 18000);
+  assert.equal(row.generalPrice, 15000);
+  assert.equal(row.unpricedCount, 0);
+  assert.equal(effectivePrice(list[1], generalPrices).source, 'special');
+});
+check('سعر خاص أقل من العام ينقص الكلي بمقدار الفرق', () => {
+  const list = [
+    { work_type: 'ceramic_wall', length_m: 2, width_m: 2, waste_percent: 0, unit_price: 10000 },
+    { work_type: 'ceramic_wall', length_m: 2, width_m: 2, waste_percent: 0, unit_price: null },
+  ];
+  const row = totalsByWorkType(list, generalPrices).find((r) => r.key === 'ceramic_wall');
+  near(row.cost, 4 * 10000 + 4 * 12000);
+});
+check('مسح السعر الخاص يرجع الذرعة للسعر العام', () => {
+  const m = { work_type: 'porcelain_floor', length_m: 2, width_m: 2, waste_percent: 0, unit_price: 20000 };
+  near(calcMeasurement(m, generalPrices).cost, 4 * 20000);
+  const cleared = { ...m, unit_price: null };
+  const c = calcMeasurement(cleared, generalPrices);
+  near(c.cost, 4 * 15000);
+  assert.equal(c.priceSource, 'general');
+});
+check('نوع بلا سعر عام وبعض ذرعاته مسعّرة خاصاً: كلفة المسعّر وتنبيه الباقي', () => {
+  const list = [
+    { work_type: 'plaster', length_m: 4, width_m: 3, waste_percent: 0, unit_price: 5000 },
+    { work_type: 'plaster', length_m: 4, width_m: 3, waste_percent: 0, unit_price: null },
+  ];
+  const row = totalsByWorkType(list, generalPrices).find((r) => r.key === 'plaster');
+  near(row.cost, 12 * 5000);
+  assert.equal(row.pricedCount, 1);
+  assert.equal(row.unpricedCount, 1);
+  assert.equal(row.generalPrice, null);
+  const t = measurementTotals(list, generalPrices);
+  assert.equal(t.unpricedCount, 1);
+});
+check('نوع بلا أي سعر: لا كلفة وكل ذرعاته غير مسعّرة', () => {
+  const row = totalsByWorkType(
+    [{ work_type: 'paint', length_m: 4, width_m: 3, waste_percent: 0, unit_price: null }],
+    generalPrices,
+  )[0];
+  assert.equal(row.pricedCount, 0);
+  assert.equal(row.unpricedCount, 1);
+  near(row.cost, 0);
+});
+check('المخصص بسعره العام باسمه ومفتاحه', () => {
+  const m = { work_type: 'custom', custom_type: 'كاشي عراقي', length_m: 2, width_m: 2, waste_percent: 0, unit_price: null };
+  assert.equal(workTypeKey(m), 'custom:كاشي عراقي');
+  assert.equal(generalPriceFor(m, generalPrices), 9000);
+  near(calcMeasurement(m, generalPrices).cost, 4 * 9000);
+  const other = { ...m, custom_type: 'حجر طبيعي' };
+  assert.equal(generalPriceFor(other, generalPrices), null);
+});
+check('طابور السعر العام: تحديد يظهر معلقاً ويحدّث الكلفة', () => {
+  const queue = coalesceMeasurementOps([], {
+    ...op('type-price-set', 'type-price:porcelain_floor',
+      { work_type: 'porcelain_floor', unit_price: 15000 }),
+    wasOnServer: false,
+  }).queue;
+  const prices = applyTypePriceOps([], queue);
+  assert.equal(prices.length, 1);
+  assert.equal(prices[0]._pending, true);
+  near(calcMeasurement(
+    { work_type: 'porcelain_floor', length_m: 2, width_m: 2, waste_percent: 0, unit_price: null },
+    prices,
+  ).cost, 4 * 15000);
+});
+check('طابور السعر العام: تعديل المعلّق ينهار لأحدث سعر', () => {
+  let queue = coalesceMeasurementOps([], {
+    ...op('type-price-set', 'type-price:porcelain_floor',
+      { work_type: 'porcelain_floor', unit_price: 15000 }),
+    wasOnServer: true,
+  }).queue;
+  queue = coalesceMeasurementOps(queue, {
+    ...op('type-price-set', 'type-price:porcelain_floor',
+      { work_type: 'porcelain_floor', unit_price: 16000 }),
+    wasOnServer: true,
+  }).queue;
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].payload.unit_price, 16000);
+});
+check('طابور السعر العام: تحديد ثم مسح قبل المزامنة يختفي إن لم يكن على الخادم', () => {
+  let queue = coalesceMeasurementOps([], {
+    ...op('type-price-set', 'type-price:paint', { work_type: 'paint', unit_price: 7000 }),
+    wasOnServer: false,
+  }).queue;
+  queue = coalesceMeasurementOps(queue, {
+    ...op('type-price-delete', 'type-price:paint', { work_type: 'paint' }),
+    wasOnServer: false,
+  }).queue;
+  assert.equal(queue.length, 0);
+});
+check('طابور السعر العام: مسح سعر خادم ثم إعادة تحديد ينهار لتحديد واحد', () => {
+  let queue = coalesceMeasurementOps([], {
+    ...op('type-price-delete', 'type-price:paint', { work_type: 'paint' }),
+    wasOnServer: true,
+  }).queue;
+  assert.deepEqual(applyTypePriceOps([{ work_type: 'paint', unit_price: 7000 }], queue), []);
+  queue = coalesceMeasurementOps(queue, {
+    ...op('type-price-set', 'type-price:paint', { work_type: 'paint', unit_price: 8000 }),
+    wasOnServer: true,
+  }).queue;
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].kind, 'type-price-set');
+  assert.equal(queue[0].payload.unit_price, 8000);
+});
+check('دمج نتيجة مزامنة السعر العام يثبته ومسحه يزيله', () => {
+  let merged = mergeAppliedMeasurementOp([], [],
+    op('type-price-set', 'type-price:paint', { work_type: 'paint', unit_price: 7000 }),
+    { work_type: 'paint', unit_price: 7000 }, []);
+  assert.equal(merged.typePrices.length, 1);
+  merged = mergeAppliedMeasurementOp([], [],
+    op('type-price-delete', 'type-price:paint', { work_type: 'paint' }),
+    {}, merged.typePrices);
+  assert.equal(merged.typePrices.length, 0);
 });
 
 console.log(`\n${passed} اختباراً ناجحاً`);

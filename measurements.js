@@ -28,6 +28,54 @@ export const workTypeName = (m) => {
 export const statusName = (key) =>
   MEASUREMENT_STATUSES.find((s) => s.key === key)?.name || key || '';
 
+// مفتاح نوع العمل للسعر العام: الأنواع الجاهزة بمفتاحها، والمخصص باسمه
+// المكتوب حتى يكون لكل مخصص سعره العام وحده.
+export const workTypeKey = (m) =>
+  (m?.work_type === 'custom' ? `custom:${workTypeName(m)}` : (m?.work_type || ''));
+
+// الأسعار العامة قد تأتي صفوفاً من قاعدة البيانات أو خريطة أو Map.
+function generalPriceMap(generalPrices) {
+  const map = new Map();
+  if (!generalPrices) return map;
+  if (generalPrices instanceof Map) {
+    for (const [key, value] of generalPrices) {
+      const price = num(value?.unit_price ?? value);
+      if (price !== null) map.set(key, price);
+    }
+    return map;
+  }
+  if (Array.isArray(generalPrices)) {
+    for (const row of generalPrices) {
+      const price = num(row?.unit_price);
+      if (row?.work_type && price !== null) map.set(row.work_type, price);
+    }
+    return map;
+  }
+  for (const [key, value] of Object.entries(generalPrices)) {
+    const price = num(value?.unit_price ?? value);
+    if (price !== null) map.set(key, price);
+  }
+  return map;
+}
+
+export const generalPriceFor = (m, generalPrices) => {
+  const map = generalPriceMap(generalPrices);
+  return map.has(workTypeKey(m)) ? map.get(workTypeKey(m)) : null;
+};
+
+// السعر الفعلي لذرعة: سعرها الخاص إن وُجد، وإلا السعر العام لنوعها.
+export function effectivePrice(m, generalPrices) {
+  const specialPrice = num(m?.unit_price);
+  const generalPrice = generalPriceFor(m, generalPrices);
+  if (specialPrice !== null) {
+    return { price: specialPrice, source: 'special', specialPrice, generalPrice };
+  }
+  if (generalPrice !== null) {
+    return { price: generalPrice, source: 'general', specialPrice: null, generalPrice };
+  }
+  return { price: null, source: null, specialPrice: null, generalPrice: null };
+}
+
 // الأنواع الجدارية يُسمى حقلها الثاني الارتفاع بدل العرض.
 export const isWallType = (key) => Boolean(WORK_TYPES.find((t) => t.key === key)?.wall);
 
@@ -70,8 +118,9 @@ export function deterministicId(seed) {
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
 // حسابات ذرعة واحدة: المساحة، خصم الفتحة، الصافية، كمية الشراء مع
-// زيادة الهالك، والكلفة التقديرية إن وُجد سعر متر.
-export function calcMeasurement(m) {
+// زيادة الهالك، والكلفة التقديرية بالسعر الخاص إن وُجد وإلا بالسعر
+// العام لنوع العمل.
+export function calcMeasurement(m, generalPrices = null) {
   const length = Number(m?.length_m) || 0;
   const width = Number(m?.width_m) || 0;
   const area = length * width;
@@ -81,9 +130,13 @@ export function calcMeasurement(m) {
   const net = Math.max(area - opening, 0);
   const waste = Number(m?.waste_percent) || 0;
   const purchase = net * (1 + waste / 100);
-  const unitPrice = num(m?.unit_price);
-  const cost = unitPrice === null ? null : purchase * unitPrice;
-  return { area, opening, net, purchase, cost };
+  const eff = effectivePrice(m, generalPrices);
+  const cost = eff.price === null ? null : purchase * eff.price;
+  return {
+    area, opening, net, purchase, cost,
+    unitPrice: eff.price, priceSource: eff.source,
+    specialPrice: eff.specialPrice, generalPrice: eff.generalPrice,
+  };
 }
 
 // تحقق من مدخلات ذرعة قبل الحفظ. يعيد رسالة خطأ عربية أو null.
@@ -123,36 +176,41 @@ export function validateSpace(input) {
   return null;
 }
 
-// مجاميع قائمة ذرعات: الصافية وكمية الشراء والكلفة التقديرية وعددها.
-export function measurementTotals(list) {
-  const t = { count: 0, net: 0, purchase: 0, cost: 0, pricedCount: 0 };
+// مجاميع قائمة ذرعات: الصافية وكمية الشراء والكلفة التقديرية وعددها،
+// مع عدد الذرعات بلا أي سعر (لا خاص ولا عام) للتنبيه عليها.
+export function measurementTotals(list, generalPrices = null) {
+  const t = { count: 0, net: 0, purchase: 0, cost: 0, pricedCount: 0, unpricedCount: 0 };
   for (const m of list || []) {
-    const c = calcMeasurement(m);
+    const c = calcMeasurement(m, generalPrices);
     t.count += 1;
     t.net += c.net;
     t.purchase += c.purchase;
-    if (c.cost !== null) { t.cost += c.cost; t.pricedCount += 1; }
+    if (c.cost !== null) { t.cost += c.cost; t.pricedCount += 1; } else t.unpricedCount += 1;
   }
   return t;
 }
 
 // مجموع كل نوع عمل في البيت كله لشراء المادة مرة واحدة. الأنواع
-// المخصصة تُجمع باسمها المكتوب.
-export function totalsByWorkType(list) {
+// المخصصة تُجمع باسمها المكتوب، والتكلفة بالسعر الخاص لكل ذرعة إن
+// وُجد وإلا بالسعر العام للنوع، فينعكس فرق الخاص في الكلي وحده.
+export function totalsByWorkType(list, generalPrices = null) {
+  const prices = generalPriceMap(generalPrices);
   const byKey = new Map();
   for (const m of list || []) {
-    const key = m.work_type === 'custom' ? `custom:${workTypeName(m)}` : m.work_type;
+    const key = workTypeKey(m);
     if (!byKey.has(key)) {
       byKey.set(key, {
-        key, name: workTypeName(m), count: 0, net: 0, purchase: 0, cost: 0, pricedCount: 0,
+        key, name: workTypeName(m), count: 0, net: 0, purchase: 0, cost: 0,
+        pricedCount: 0, unpricedCount: 0,
+        generalPrice: prices.has(key) ? prices.get(key) : null,
       });
     }
     const row = byKey.get(key);
-    const c = calcMeasurement(m);
+    const c = calcMeasurement(m, prices);
     row.count += 1;
     row.net += c.net;
     row.purchase += c.purchase;
-    if (c.cost !== null) { row.cost += c.cost; row.pricedCount += 1; }
+    if (c.cost !== null) { row.cost += c.cost; row.pricedCount += 1; } else row.unpricedCount += 1;
   }
   const order = new Map(WORK_TYPES.map((t, i) => [t.key, i]));
   return [...byKey.values()].sort((a, b) =>
@@ -201,7 +259,10 @@ export function surfaceTotals(list) {
 
 const SPACE_KINDS = ['space-insert', 'space-update', 'space-delete'];
 const MEASUREMENT_KINDS = ['measurement-insert', 'measurement-update', 'measurement-delete'];
-export const MEASUREMENT_OP_KINDS = [...SPACE_KINDS, ...MEASUREMENT_KINDS, 'spaces-seed'];
+const TYPE_PRICE_KINDS = ['type-price-set', 'type-price-delete'];
+export const MEASUREMENT_OP_KINDS = [
+  ...SPACE_KINDS, ...MEASUREMENT_KINDS, ...TYPE_PRICE_KINDS, 'spaces-seed',
+];
 export const isMeasurementOp = (op) => MEASUREMENT_OP_KINDS.includes(op?.kind);
 
 // الأماكن الفعالة: نسخة الخادم مع عمليات الأماكن المعلقة فوقها بالترتيب.
@@ -244,6 +305,23 @@ export function applyMeasurementOps(serverMeasurements, ops) {
     String(a.created_at || '').localeCompare(String(b.created_at || '')));
 }
 
+// الأسعار العامة الفعالة: صفوف الخادم مع عمليات التحديد/المسح المعلقة
+// فوقها بالترتيب، حتى تنعكس التكلفة فوراً دون اتصال أيضاً.
+export function applyTypePriceOps(serverPrices, ops) {
+  const byType = new Map();
+  for (const row of serverPrices || []) {
+    if (row?.work_type) byType.set(row.work_type, { ...row });
+  }
+  for (const op of ops || []) {
+    if (op.kind === 'type-price-set' && op.payload?.work_type) {
+      byType.set(op.payload.work_type, { ...op.payload, _pending: true });
+    } else if (op.kind === 'type-price-delete' && op.payload?.work_type) {
+      byType.delete(op.payload.work_type);
+    }
+  }
+  return [...byType.values()];
+}
+
 // دمج عملية مكان/ذرعة جديدة في الطابور دون تناقض، مع ترك عمليات
 // المصاريف والقفل كما هي تماماً. حذف مكان يلغي عمليات ذرعاته المعلقة.
 export function coalesceMeasurementOps(queue, op) {
@@ -251,6 +329,22 @@ export function coalesceMeasurementOps(queue, op) {
 
   if (op.kind === 'spaces-seed') {
     if (!ops.some((o) => o.kind === 'spaces-seed' && o.userId === op.userId)) ops.push(op);
+    return { queue: ops, removeFileIds: [] };
+  }
+
+  // سعر عام لنوع واحد: أحدث تحديد/مسح يحل محل المعلّق السابق في موضعه.
+  // تحديد ثم مسح قبل المزامنة لسعر لم يكن على الخادم يختفي الاثنان.
+  if (TYPE_PRICE_KINDS.includes(op.kind)) {
+    const idx = ops.findIndex((o) => o.userId === op.userId
+      && o.expenseId === op.expenseId && TYPE_PRICE_KINDS.includes(o.kind));
+    if (idx < 0) {
+      ops.push(op);
+    } else if (op.kind === 'type-price-delete'
+      && ops[idx].kind === 'type-price-set' && !ops[idx].wasOnServer) {
+      ops.splice(idx, 1);
+    } else {
+      ops[idx] = { ...op, wasOnServer: Boolean(ops[idx].wasOnServer || op.wasOnServer) };
+    }
     return { queue: ops, removeFileIds: [] };
   }
 
@@ -300,9 +394,12 @@ export function coalesceMeasurementOps(queue, op) {
 
 // دمج نتيجة عملية ناجحة في نسختي الخادم المحليتين قبل حذفها من الطابور
 // حتى لا يومض مكان أو ذرعة مختفياً لحظة بين المزامنة والجلب التالي.
-export function mergeAppliedMeasurementOp(serverSpaces, serverMeasurements, op, resultPayload = {}) {
+export function mergeAppliedMeasurementOp(
+  serverSpaces, serverMeasurements, op, resultPayload = {}, serverTypePrices = [],
+) {
   let spaces = serverSpaces || [];
   let measurements = serverMeasurements || [];
+  let typePrices = serverTypePrices || [];
   if (op.kind === 'space-delete') {
     spaces = spaces.filter((s) => s.id !== op.expenseId);
     measurements = measurements.filter((m) => m.space_id !== op.expenseId);
@@ -311,6 +408,13 @@ export function mergeAppliedMeasurementOp(serverSpaces, serverMeasurements, op, 
     const merged = { ...(existing || {}), ...op.payload, ...resultPayload, id: op.expenseId };
     delete merged._pending;
     spaces = [...spaces.filter((s) => s.id !== op.expenseId), merged];
+  } else if (op.kind === 'type-price-set') {
+    const workType = resultPayload.work_type || op.payload?.work_type;
+    const merged = { ...op.payload, ...resultPayload, work_type: workType };
+    delete merged._pending;
+    typePrices = [...typePrices.filter((r) => r.work_type !== workType), merged];
+  } else if (op.kind === 'type-price-delete') {
+    typePrices = typePrices.filter((r) => r.work_type !== op.payload?.work_type);
   } else if (op.kind === 'measurement-delete') {
     measurements = measurements.filter((m) => m.id !== op.expenseId);
   } else if (op.kind === 'measurement-insert' || op.kind === 'measurement-update') {
@@ -319,5 +423,5 @@ export function mergeAppliedMeasurementOp(serverSpaces, serverMeasurements, op, 
     delete merged._pending;
     measurements = [...measurements.filter((m) => m.id !== op.expenseId), merged];
   }
-  return { spaces, measurements };
+  return { spaces, measurements, typePrices };
 }

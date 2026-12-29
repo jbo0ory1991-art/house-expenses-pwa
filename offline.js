@@ -265,6 +265,7 @@ export async function loadQueue() {
       'insert', 'update', 'delete', 'section-lock',
       'space-insert', 'space-update', 'space-delete',
       'measurement-insert', 'measurement-update', 'measurement-delete',
+      'type-price-set', 'type-price-delete',
       'spaces-seed',
     ].includes(op.kind))
     .sort((a, b) => a.seq - b.seq);

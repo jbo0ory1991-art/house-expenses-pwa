@@ -12,7 +12,8 @@ import {
   workTypeName, statusName, isWallType, deterministicId,
   calcMeasurement, validateMeasurement, validateSpace,
   measurementTotals, totalsByWorkType, surfaceTotals,
-  applySpaceOps, applyMeasurementOps, coalesceMeasurementOps,
+  workTypeKey, generalPriceFor,
+  applySpaceOps, applyMeasurementOps, applyTypePriceOps, coalesceMeasurementOps,
   mergeAppliedMeasurementOp, isMeasurementOp,
 } from './measurements.js';
 
@@ -87,6 +88,8 @@ let spaces = [];
 let serverSpaces = [];
 let measurements = [];
 let serverMeasurements = [];
+let typePrices = []; // الأسعار العامة الفعالة لكل نوع عمل (خادم + معلقة)
+let serverTypePrices = [];
 let spacesSeededOnServer = false;
 
 const $ = (sel) => document.querySelector(sel);
@@ -332,6 +335,7 @@ function rebuildExpenses() {
 function rebuildMeasurements() {
   spaces = applySpaceOps(serverSpaces, myOps());
   measurements = applyMeasurementOps(serverMeasurements, myOps());
+  typePrices = applyTypePriceOps(serverTypePrices, myOps());
 }
 
 function rebuildAll() {
@@ -511,6 +515,12 @@ async function refreshFromServer() {
   if (measurementError) throw measurementError;
   serverMeasurements = measurementRows || [];
   await setMeta(`measurements:${user.id}`, serverMeasurements);
+  const { data: typePriceRows, error: typePriceError } = await supabase
+    .from('house_measurement_type_prices')
+    .select('work_type, unit_price');
+  if (typePriceError) throw typePriceError;
+  serverTypePrices = typePriceRows || [];
+  await setMeta(`typePrices:${user.id}`, serverTypePrices);
   const { data: seedRows, error: seedError } = await supabase
     .from('house_measurement_seed')
     .select('user_id')
@@ -667,6 +677,22 @@ async function applyOpToServer(op) {
       .delete().eq('id', op.expenseId);
     if (error) throw error;
     return {};
+  } else if (op.kind === 'type-price-set') {
+    // upsert على (المستخدم، نوع العمل): إعادة الإرسال لا تكرر الصف أبداً.
+    const row = {
+      user_id: user.id,
+      work_type: op.payload.work_type,
+      unit_price: op.payload.unit_price,
+    };
+    const { error } = await supabase.from('house_measurement_type_prices')
+      .upsert(row, { onConflict: 'user_id,work_type' });
+    if (error) throw error;
+    return { work_type: row.work_type, unit_price: row.unit_price };
+  } else if (op.kind === 'type-price-delete') {
+    const { error } = await supabase.from('house_measurement_type_prices')
+      .delete().eq('user_id', user.id).eq('work_type', op.payload.work_type);
+    if (error) throw error;
+    return {};
   } else if (op.kind === 'section-lock') {
     // upsert على (المستخدم، القسم): إعادة الإرسال لا تكرر الصف أبداً.
     const { error } = await supabase.from('house_section_locks').upsert({
@@ -766,10 +792,13 @@ async function syncQueueInner(manual = false, { skipProbe = false } = {}) {
       serverExpenses = mergeAppliedOp(serverExpenses, expenses, op, resultPayload);
       await setMeta(`cache:${user.id}`, serverExpenses);
       if (isMeasurementOp(op)) {
-        ({ spaces: serverSpaces, measurements: serverMeasurements } =
-          mergeAppliedMeasurementOp(serverSpaces, serverMeasurements, op, resultPayload));
+        ({ spaces: serverSpaces, measurements: serverMeasurements, typePrices: serverTypePrices } =
+          mergeAppliedMeasurementOp(
+            serverSpaces, serverMeasurements, op, resultPayload, serverTypePrices,
+          ));
         await setMeta(`spaces:${user.id}`, serverSpaces);
         await setMeta(`measurements:${user.id}`, serverMeasurements);
+        await setMeta(`typePrices:${user.id}`, serverTypePrices);
       }
       if (op.kind === 'section-lock') {
         // تثبيت حالة القفل محلياً قبل حذف العملية من الطابور حتى لا
@@ -1523,7 +1552,7 @@ function spaceDimsText(space) {
 }
 
 function renderMeasurements() {
-  const byType = totalsByWorkType(measurements);
+  const byType = totalsByWorkType(measurements, typePrices);
   $('#content').innerHTML = `
     <div class="back-row"><h2>الذرعات</h2></div>
     <section class="card">
@@ -1531,11 +1560,29 @@ function renderMeasurements() {
         <h2>مجموع كل نوع في البيت كله</h2>
         <button class="pdf-btn" id="pdf-measurements" type="button">تقرير PDF</button>
       </div>
-      ${byType.length ? `<div class="measure-type-totals">${byType.map((t) => `
-        <div class="measure-type-row">
-          <span class="measure-type-name">${esc(t.name)}</span>
-          <span class="measure-type-nums"><b>${fmtArea(t.purchase)} <span class="measure-unit">م2</span></b></span>
-        </div>`).join('')}</div>`
+      ${byType.length ? `<div class="measure-type-totals">${byType.map((t) => {
+        const pricePending = myOps().some((o) =>
+          (o.kind === 'type-price-set' || o.kind === 'type-price-delete')
+          && o.payload?.work_type === t.key);
+        return `
+        <div class="measure-type-row measure-type-total">
+          <div class="measure-type-line">
+            <span class="measure-type-name">${esc(t.name)}</span>
+            <span class="measure-type-nums"><b>${fmtArea(t.purchase)} <span class="measure-unit">م2</span></b></span>
+          </div>
+          <div class="measure-type-line measure-type-cost-line">
+            <span class="type-price-wrap">
+              <button type="button" class="type-price-btn" data-type-price="${esc(t.key)}">${t.generalPrice !== null
+                ? `سعر المتر ${fmt(t.generalPrice)} دينار`
+                : 'حدد سعر المتر'}</button>
+              ${pricePending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
+            </span>
+            <span class="measure-type-cost">التكلفة <b>${t.pricedCount ? `${fmt(t.cost)} دينار` : '—'}</b>${t.unpricedCount && t.pricedCount
+              ? ' <span class="price-warn">بعض الذرعات بلا سعر</span>'
+              : (t.unpricedCount ? ' <span class="price-warn">بلا سعر</span>' : '')}</span>
+          </div>
+        </div>`;
+      }).join('')}</div>`
       : '<p class="muted">لا ذرعات بعد. افتح أي مكان وثبّت ذرعاته، وستظهر هنا مجاميع كل نوع في البيت كله.</p>'}
       <button class="add-btn" id="open-add-space" type="button">+ مكان جديد</button>
     </section>
@@ -1563,6 +1610,12 @@ function renderMeasurements() {
     </section>`;
   $('#pdf-measurements').addEventListener('click', () => exportMeasurementsPdf());
   $('#open-add-space').addEventListener('click', () => openSpaceModal());
+  document.querySelectorAll('[data-type-price]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const row = byType.find((t) => t.key === btn.dataset.typePrice);
+      if (row) openTypePriceModal(row);
+    });
+  });
   document.querySelectorAll('[data-open-space]').forEach((card) => {
     const open = () => {
       view = { name: 'space', spaceId: card.dataset.openSpace };
@@ -1577,8 +1630,69 @@ function renderMeasurements() {
   });
 }
 
+// نافذة السعر العام لنوع عمل واحد: يُكتب مرة من الخارج فيشمل كل ذرعات
+// النوع في كل الأماكن، إلا ذرعة لها سعر خاص بها من داخل مكانها.
+function openTypePriceModal(row) {
+  const current = typePrices.find((r) => r.work_type === row.key);
+  const currentPrice = current ? Number(current.unit_price) : null;
+  const wasOnServer = serverTypePrices.some((r) => r.work_type === row.key);
+  openModal(`
+    <h2>سعر متر ${esc(row.name)}</h2>
+    <p class="muted">هذا السعر العام يشمل كل ذرعات ${esc(row.name)} في البيت كله،
+      إلا ذرعة كتبت لها سعراً خاصاً من داخل مكانها فيبقى سعرها الخاص كما هو.</p>
+    <form id="type-price-form">
+      <label>سعر المتر (دينار)
+        <span class="voice-field"><input id="tp-price" type="text" inputmode="decimal" autocomplete="off" placeholder="مثال: 15,000" value="${currentPrice !== null ? formatAmountInput(currentPrice) : ''}">${micBtnHtml('tp-price', 'amount', 'لسعر المتر')}</span>
+      </label>
+      <p class="voice-status" id="tp-voice-status" role="status"></p>
+      <p class="error" id="tp-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="tp-cancel">إلغاء</button>
+        ${currentPrice !== null ? '<button type="button" class="detail-delete" id="tp-clear">مسح السعر العام</button>' : ''}
+        <button class="primary" type="submit" id="tp-save">حفظ</button>
+      </div>
+    </form>`);
+  bindAmountInput($('#tp-price'));
+  bindVoiceButtons('tp-voice-status');
+  $('#tp-cancel').addEventListener('click', closeModal);
+  $('#tp-clear')?.addEventListener('click', async () => {
+    try {
+      await enqueue(newOp('type-price-delete', `type-price:${row.key}`,
+        { work_type: row.key }, { wasOnServer }));
+      closeModal();
+      setStatus(isOnline()
+        ? `مُسح السعر العام لـ${row.name} وجارٍ مزامنة المسح`
+        : `مُسح السعر العام لـ${row.name} على الجهاز وسيُزامن عند عودة الإنترنت`);
+    } catch (err) {
+      $('#tp-error').textContent = 'تعذر المسح: ' + err.message;
+    }
+  });
+  $('#type-price-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = $('#tp-save');
+    btn.disabled = true;
+    try {
+      const raw = $('#tp-price').value.trim();
+      const price = raw ? parseAmountInput(raw) : NaN;
+      if (!Number.isFinite(price) || price < 0) {
+        throw new Error('اكتب سعر متر صحيحاً بالدينار، أو امسح السعر العام');
+      }
+      await enqueue(newOp('type-price-set', `type-price:${row.key}`,
+        { work_type: row.key, unit_price: price }, { wasOnServer }));
+      closeModal();
+      setStatus(isOnline()
+        ? `تم حفظ سعر متر ${row.name} العام وجارٍ تثبيته في قاعدة البيانات`
+        : `حُفظ سعر متر ${row.name} العام على الجهاز وسيُزامن عند عودة الإنترنت`);
+    } catch (err) {
+      $('#tp-error').textContent = 'تعذر الحفظ: ' + err.message;
+      btn.disabled = false;
+    }
+  });
+  $('#tp-price').focus();
+}
+
 function measurementHtml(m) {
-  const c = calcMeasurement(m);
+  const c = calcMeasurement(m, typePrices);
   const secondLabel = isWallType(m.work_type) ? 'ارتفاع' : 'عرض';
   return `<article class="expense measure-item" role="button" tabindex="0" data-open-measurement="${m.id}" aria-label="تفاصيل ذرعة ${esc(workTypeName(m))}">
     <span class="exp-icon">${ICONS.measurements}</span>
@@ -1588,7 +1702,7 @@ function measurementHtml(m) {
         <span class="type-chip">${statusName(m.status)}</span>
         ${m._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
       </div>
-      <div class="meta">طول ${fmtDim(m.length_m)} × ${secondLabel} ${fmtDim(m.width_m)} م${c.opening ? ` · خصم فتحة ${fmtArea(c.opening)} م2` : ''} · صافية ${fmtArea(c.net)} م2${Number(m.waste_percent) ? ` · زيادة ${fmtDim(m.waste_percent)}%` : ''}${c.cost !== null ? ` · كلفة ${fmt(c.cost)} دينار` : ''}${m.note ? ' · ' + esc(m.note) : ''}</div>
+      <div class="meta">طول ${fmtDim(m.length_m)} × ${secondLabel} ${fmtDim(m.width_m)} م${c.opening ? ` · خصم فتحة ${fmtArea(c.opening)} م2` : ''} · صافية ${fmtArea(c.net)} م2${Number(m.waste_percent) ? ` · زيادة ${fmtDim(m.waste_percent)}%` : ''}${c.cost !== null ? ` · كلفة ${fmt(c.cost)} دينار (${c.priceSource === 'special' ? 'بسعر خاص' : 'بالسعر العام'})` : ''}${m.note ? ' · ' + esc(m.note) : ''}</div>
     </div>
     <div class="amt">${fmtArea(c.purchase)}<small>م2 شراء</small></div>
   </article>`;
@@ -1602,8 +1716,8 @@ function renderSpace(spaceId) {
     return;
   }
   const list = spaceMeasurements(space.id);
-  const t = measurementTotals(list);
-  const byType = totalsByWorkType(list);
+  const t = measurementTotals(list, typePrices);
+  const byType = totalsByWorkType(list, typePrices);
   $('#content').innerHTML = `
     <div class="back-row">
       <button type="button" class="ghost" id="back-measurements">→ الذرعات</button>
@@ -1617,9 +1731,9 @@ function renderSpace(spaceId) {
       ${byType.length ? `<div class="measure-type-totals">${byType.map((row) => `
         <div class="measure-type-row">
           <span class="measure-type-name">${esc(row.name)} <span class="muted">(${row.count})</span></span>
-          <span class="measure-type-nums">صافية <b>${fmtArea(row.net)} م2</b> · شراء <b>${fmtArea(row.purchase)} م2</b>${row.pricedCount ? ` · كلفة <b>${fmt(row.cost)} دينار</b>` : ''}</span>
+          <span class="measure-type-nums">صافية <b>${fmtArea(row.net)} م2</b> · شراء <b>${fmtArea(row.purchase)} م2</b>${row.pricedCount ? ` · كلفة <b>${fmt(row.cost)} دينار</b>` : ''}${row.unpricedCount ? ` <span class="price-warn">${row.pricedCount ? 'بعض الذرعات بلا سعر' : 'بلا سعر'}</span>` : ''}</span>
         </div>`).join('')}</div>
-      <p class="muted measure-grand">مجموع ${esc(space.name)}: صافية ${fmtArea(t.net)} م2 · كمية شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة تقديرية ${fmt(t.cost)} دينار` : ''}</p>`
+      <p class="muted measure-grand">مجموع ${esc(space.name)}: صافية ${fmtArea(t.net)} م2 · كمية شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة تقديرية ${fmt(t.cost)} دينار` : ''}${t.unpricedCount ? ` <span class="price-warn">${t.pricedCount ? 'بعض الذرعات بلا سعر' : 'بلا سعر'}</span>` : ''}</p>`
       : '<p class="muted">لا ذرعات في هذا المكان بعد.</p>'}
       <div class="measure-space-actions">
         <button class="add-btn" id="open-add-measurement" type="button">+ ذرعة جديدة</button>
@@ -1759,7 +1873,10 @@ function openMeasurementModal(space, existing = null) {
       </div>
       <div class="two">
         <label>زيادة هالك %<input id="m-waste" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="${existing && Number(existing.waste_percent) ? fmtDim(existing.waste_percent) : ''}"></label>
-        <label>سعر المتر (دينار)<input id="m-price" type="text" inputmode="decimal" autocomplete="off" placeholder="اختياري" value="${existing?.unit_price ? formatAmountInput(existing.unit_price) : ''}"></label>
+        <label>سعر خاص لهذه الذرعة (دينار)<input id="m-price" type="text" inputmode="decimal" autocomplete="off" placeholder="اختياري" value="${existing?.unit_price ? formatAmountInput(existing.unit_price) : ''}">
+          <span class="price-hint" id="m-price-hint"></span>
+          <button type="button" class="ghost clear-special-btn" id="m-price-clear" hidden>رجوع للسعر العام</button>
+        </label>
       </div>
       <label>الحالة
         <select id="m-status">${MEASUREMENT_STATUSES.map((s) =>
@@ -1791,11 +1908,22 @@ function openMeasurementModal(space, existing = null) {
   });
   const preview = () => {
     const input = readInput();
+    const general = generalPriceFor(input, typePrices);
+    const hint = $('#m-price-hint');
+    if (hint) {
+      hint.textContent = input.unit_price !== null && !Number.isNaN(input.unit_price)
+        ? 'سعر خاص بهذه الذرعة فقط'
+        : (general !== null
+          ? `فارغ = بالسعر العام ${fmt(general)} دينار`
+          : 'فارغ = بلا سعر، أو حدد السعر العام من بطاقة مجاميع الأنواع');
+    }
+    const clearBtn = $('#m-price-clear');
+    if (clearBtn) clearBtn.hidden = !$('#m-price').value.trim();
     const error = validateMeasurement(input);
     const box = $('#m-preview');
     if (error) { box.textContent = ''; return; }
-    const c = calcMeasurement(input);
-    box.innerHTML = `المساحة <b>${fmtArea(c.area)} م2</b>${c.opening ? ` − خصم <b>${fmtArea(c.opening)} م2</b>` : ''} = صافية <b>${fmtArea(c.net)} م2</b> · كمية الشراء <b>${fmtArea(c.purchase)} م2</b>${c.cost !== null ? ` · كلفة تقديرية <b>${fmt(c.cost)} دينار</b>` : ''}`;
+    const c = calcMeasurement(input, typePrices);
+    box.innerHTML = `المساحة <b>${fmtArea(c.area)} م2</b>${c.opening ? ` − خصم <b>${fmtArea(c.opening)} م2</b>` : ''} = صافية <b>${fmtArea(c.net)} م2</b> · كمية الشراء <b>${fmtArea(c.purchase)} م2</b>${c.cost !== null ? ` · كلفة تقديرية <b>${fmt(c.cost)} دينار</b> (${c.priceSource === 'special' ? 'بسعر خاص' : 'بالسعر العام'})` : ''}`;
   };
   $('#m-type').addEventListener('change', () => {
     const type = $('#m-type').value;
@@ -1807,6 +1935,11 @@ function openMeasurementModal(space, existing = null) {
     .forEach((id) => document.getElementById(id).addEventListener('input', preview));
   bindAmountInput($('#m-price'));
   bindVoiceButtons('m-voice-status');
+  $('#m-price-clear').addEventListener('click', () => {
+    $('#m-price').value = '';
+    preview();
+    $('#m-price').focus();
+  });
   preview();
   $('#m-cancel').addEventListener('click', () => {
     if (editing) openMeasurementDetails(measurements.find((m) => m.id === existing.id) || existing);
@@ -1847,7 +1980,7 @@ function openMeasurementDetails(m) {
   if (!m) return;
   modalState = { kind: 'measurement-details', id: m.id, mode: 'view' };
   const space = spaceById(m.space_id);
-  const c = calcMeasurement(m);
+  const c = calcMeasurement(m, typePrices);
   const secondLabel = isWallType(m.work_type) ? 'الارتفاع' : 'العرض';
   const row = (label, value) => `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${value}</span></div>`;
   openModal(`
@@ -1873,7 +2006,9 @@ function openMeasurementDetails(m) {
       ${row('المساحة الصافية', `${fmtArea(c.net)} م2`)}
       ${row('زيادة الهالك', `${fmtDim(m.waste_percent || 0)}%`)}
       ${row('كمية الشراء', `${fmtArea(c.purchase)} م2`)}
-      ${row('سعر المتر', m.unit_price !== null && m.unit_price !== undefined ? `${fmt(m.unit_price)} دينار` : '—')}
+      ${row('سعر المتر', c.unitPrice !== null
+        ? `${fmt(c.unitPrice)} دينار (${c.priceSource === 'special' ? 'سعر خاص' : 'بالسعر العام'})`
+        : '—')}
       ${row('الكلفة التقديرية', c.cost !== null ? `${fmt(c.cost)} دينار` : '—')}
       ${row('الحالة', statusName(m.status))}
       ${row('الملاحظة', m.note ? esc(m.note) : '—')}
@@ -1922,29 +2057,29 @@ function confirmDeleteMeasurement(m) {
 function exportMeasurementsPdf(onlySpace = null) {
   const chosenSpaces = onlySpace ? [onlySpace] : spaces;
   const chosen = onlySpace ? spaceMeasurements(onlySpace.id) : measurements;
-  const grand = measurementTotals(chosen);
-  const byType = totalsByWorkType(chosen);
+  const grand = measurementTotals(chosen, typePrices);
+  const byType = totalsByWorkType(chosen, typePrices);
   const rowsFor = (space) => spaceMeasurements(space.id).map((m) => {
-    const c = calcMeasurement(m);
+    const c = calcMeasurement(m, typePrices);
     return `<tr>
       <td>${esc(space.name)}</td><td>${esc(workTypeName(m))}</td>
       <td>${fmtDim(m.length_m)} × ${fmtDim(m.width_m)}</td>
       <td>${c.opening ? fmtArea(c.opening) : '—'}</td>
       <td>${fmtArea(c.net)}</td><td>${fmtDim(m.waste_percent || 0)}%</td>
       <td>${fmtArea(c.purchase)}</td>
-      <td>${m.unit_price !== null && m.unit_price !== undefined ? fmt(m.unit_price) : '—'}</td>
+      <td>${c.unitPrice !== null ? `${fmt(c.unitPrice)} (${c.priceSource === 'special' ? 'خاص' : 'عام'})` : '—'}</td>
       <td>${c.cost !== null ? fmt(c.cost) : '—'}</td>
       <td>${statusName(m.status)}</td><td>${esc(m.note || '')}</td></tr>`;
   }).join('');
   const spaceSubtotals = chosenSpaces.map((space) => {
-    const t = measurementTotals(spaceMeasurements(space.id));
-    return `<p>مجموع ${esc(space.name)}: صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}</p>`;
+    const t = measurementTotals(spaceMeasurements(space.id), typePrices);
+    return `<p>مجموع ${esc(space.name)}: صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}${t.unpricedCount ? ` (${t.pricedCount ? 'بعض الذرعات بلا سعر' : 'بلا سعر'})` : ''}</p>`;
   }).join('');
   $('#print-report').innerHTML = `
     <h1>${onlySpace ? `تقرير ذرعات ${esc(onlySpace.name)}` : 'تقرير ذرعات بناء البيت'}</h1>
     <p>تاريخ التقرير: ${today()}</p>
-    <p class="sum">المجموع: صافية ${fmtArea(grand.net)} م2 · كمية شراء ${fmtArea(grand.purchase)} م2${grand.pricedCount ? ` · كلفة تقديرية ${fmt(grand.cost)} دينار` : ''}</p>
-    ${byType.map((t) => `<p>مجموع ${esc(t.name)}: صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}</p>`).join('')}
+    <p class="sum">المجموع: صافية ${fmtArea(grand.net)} م2 · كمية شراء ${fmtArea(grand.purchase)} م2${grand.pricedCount ? ` · كلفة تقديرية ${fmt(grand.cost)} دينار` : ''}${grand.unpricedCount ? ` (${grand.pricedCount ? 'بعض الذرعات بلا سعر' : 'بلا سعر'})` : ''}</p>
+    ${byType.map((t) => `<p>مجموع ${esc(t.name)}: صافية ${fmtArea(t.net)} م2 · شراء ${fmtArea(t.purchase)} م2${t.generalPrice !== null ? ` · السعر العام ${fmt(t.generalPrice)} دينار` : ''}${t.pricedCount ? ` · كلفة ${fmt(t.cost)} دينار` : ''}${t.unpricedCount ? ` (${t.pricedCount ? 'بعض الذرعات بلا سعر' : 'بلا سعر'})` : ''}</p>`).join('')}
     ${onlySpace ? '' : spaceSubtotals}
     <table><thead><tr><th>المكان</th><th>نوع العمل</th><th>الأبعاد (متر)</th><th>خصم فتحة (م2)</th><th>صافية (م2)</th><th>زيادة</th><th>شراء (م2)</th><th>سعر المتر</th><th>الكلفة</th><th>الحالة</th><th>ملاحظة</th></tr></thead>
     <tbody>${chosenSpaces.map(rowsFor).join('') || '<tr><td colspan="11">لا ذرعات</td></tr>'}</tbody></table>`;
@@ -1978,6 +2113,7 @@ async function showApp(sessionUser, isAuthenticated = true) {
     serverLocks = (await getMeta(`locks:${user.id}`)) || {};
     serverSpaces = (await getMeta(`spaces:${user.id}`)) || [];
     serverMeasurements = (await getMeta(`measurements:${user.id}`)) || [];
+    serverTypePrices = (await getMeta(`typePrices:${user.id}`)) || [];
     await setMeta('lastUserId', user.id);
     rebuildAll();
     render();
@@ -2005,6 +2141,8 @@ function showLogin() {
   serverSpaces = [];
   measurements = [];
   serverMeasurements = [];
+  typePrices = [];
+  serverTypePrices = [];
   spacesSeededOnServer = false;
   lockMenuOpen = false;
   document.body.classList.remove('home-fixed');
@@ -2042,6 +2180,7 @@ $('#logout-btn').addEventListener('click', async () => {
     await setMeta(`locks:${uid}`, null);
     await setMeta(`spaces:${uid}`, null);
     await setMeta(`measurements:${uid}`, null);
+    await setMeta(`typePrices:${uid}`, null);
     await setMeta('lastUserId', null);
   }
   showLogin();
