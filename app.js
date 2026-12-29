@@ -1550,8 +1550,12 @@ function renderMeasurements() {
               <span class="desc">${esc(space.name)}</span>
               ${space._pending ? '<span class="pending-badge">بانتظار المزامنة</span>' : ''}
             </div>
-            ${surfaces.length ? `<div class="measure-surface-lines">${surfaces.map((s) => `
-              <div class="measure-surface-line"><span>${s.name}</span><b>${fmtArea(s.purchase)} م2</b></div>`).join('')}
+            ${surfaces.length ? `<div class="measure-surface-row">${['wall', 'other', 'floor'].map((key) => {
+              const s = surfaces.find((x) => x.key === key);
+              return s
+                ? `<span class="measure-surface-item is-${key}"><span>${s.name}</span><b dir="ltr">${fmtArea(s.purchase)} م2</b></span>`
+                : `<span class="measure-surface-item is-${key} is-empty" aria-hidden="true"></span>`;
+            }).join('')}
             </div>` : '<div class="meta">لا ذرعات بعد</div>'}
           </div>
         </article>`;
