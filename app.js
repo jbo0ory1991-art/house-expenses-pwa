@@ -897,6 +897,15 @@ function render() {
     view = { name: 'home' };
   }
   const isHome = view.name === 'home';
+  // حركة انتقال خفيفة عند تبديل القسم فقط، لا عند كل إعادة رسم للمزامنة.
+  const viewKey = view.name + ':' + (view.section || view.spaceId || '');
+  if (viewKey !== render.lastViewKey) {
+    render.lastViewKey = viewKey;
+    const contentEl = $('#content');
+    contentEl.classList.remove('view-enter');
+    void contentEl.offsetWidth;
+    contentEl.classList.add('view-enter');
+  }
   document.body.classList.toggle('home-fixed', isHome);
   $('#main-view').classList.toggle('home-view', isHome);
   $('#content').classList.toggle('home-content', isHome);
@@ -1370,7 +1379,9 @@ async function addExpense(section, typeOverride = null, skipTypeCheck = false) {
 
 function openModal(html, keepState = false) {
   if (!keepState) modalState = null;
-  $('#modal-root').innerHTML = `<div class="modal-back" id="modal-back"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+  // حركة الفتح عند أول ظهور فقط، لا عند تحديث نافذة مفتوحة بعد مزامنة.
+  const wasOpen = $('#modal-root').innerHTML.trim() !== '';
+  $('#modal-root').innerHTML = `<div class="modal-back" id="modal-back"><div class="modal${wasOpen ? '' : ' modal-enter'}" role="dialog" aria-modal="true">${html}</div></div>`;
   $('#modal-back').addEventListener('click', (e) => { if (e.target.id === 'modal-back') closeModal(); });
   $('#modal-back').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 }
