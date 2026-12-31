@@ -886,7 +886,9 @@ function totalsHtml(t) {
   return `<div class="totals">
     ${TYPES.map((ty) => {
       const pct = t.grand ? Math.round((t[ty.key] / t.grand) * 100) : 0;
-      return `<div class="t"><span class="tname">${ICONS[ty.key]}${ty.name} <span class="pct">${pct}%</span></span><b>${fmt(t[ty.key])}</b></div>`;
+      const val = fmt(t[ty.key]);
+      const numClass = val.length >= 12 ? ' class="num-xlong"' : val.length >= 10 ? ' class="num-long"' : '';
+      return `<div class="t"><span class="tname">${ICONS[ty.key]}${ty.name} <span class="pct">${pct}%</span></span><b${numClass}>${val}</b></div>`;
     }).join('')}
   </div>`;
 }
@@ -999,7 +1001,7 @@ function renderHome() {
       return `<article class="card section-card stat-card" aria-label="إحصائيات قسم ${s.name}${locked ? ' المغلق' : ''}">
         <div class="row">
           <span class="sec-icon">${ICONS[s.key]}</span>
-          <span class="sec-titles"><span class="name">${s.name}${locked ? `<span class="locked-badge">${ICONS.lock}مغلق</span>` : ''}</span><span class="sub">${s.sub}</span></span>
+          <span class="sec-titles"><span class="name">${s.name}${locked ? `<span class="locked-badge">${ICONS.lock}مغلق</span>` : ''}<span class="sec-count">${t.count} مصروف</span></span><span class="sub">${s.sub}</span></span>
           <span class="sec-sum"><span class="sum">${fmt(t.grand)}</span><small>دينار · ${pct}% من الكلي</small></span>
         </div>
         <div class="bar"><i style="width:${pct}%"></i></div>
@@ -1008,7 +1010,6 @@ function renderHome() {
           <span>عمال <b>${fmt(t.labor)}</b></span>
           <span>آليات <b>${fmt(t.machinery)}</b></span>
           <span>أخرى <b>${fmt(t.other)}</b></span>
-          <span class="open">${t.count} مصروف</span>
         </div>
       </article>`;
     }).join('')}`;

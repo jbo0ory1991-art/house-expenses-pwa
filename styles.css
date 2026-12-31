@@ -522,3 +522,91 @@ label{font-weight:700}
   body{background:#fff}
   .card,.section-card,.expense{box-shadow:none}
 }
+
+/* ===== إصلاح التباين وتناسق الأرقام مع البطاقات =====
+   النص الأبيض فقط على بطاقة إجمالي الرئيسية الداكنة؛ وعلى البطاقات
+   الفاتحة في الأقسام والذرعات أرقام وعناوين بنية داكنة واضحة،
+   والأرقام داخل مربعاتها دائماً بلا فيض ولا تداخل. */
+.pdf-btn{
+  border:1px solid var(--accent);color:var(--accent-dark);
+  background:rgba(255,255,255,.78);border-radius:99px;padding:6px 14px;flex:none;
+  box-shadow:0 3px 10px rgba(120,84,40,.10),inset 0 1px 0 rgba(255,255,255,.9);
+}
+.pdf-btn:active{background:var(--accent-soft)}
+.grand .pdf-btn{border-color:rgba(255,255,255,.7);color:#fff;background:rgba(255,255,255,.16);box-shadow:none}
+.grand .pdf-btn:active{background:rgba(255,255,255,.3)}
+
+/* بلاطات الأنواع: شبكة متساوية، والرقم يصغر بحسب طوله ليتسع داخل بلاطته */
+.totals{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.totals .t{
+  background:linear-gradient(160deg,#fff8ea,#f6ead2);
+  border:1px solid var(--glass-line);border-radius:16px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 2px 8px rgba(120,84,40,.06);
+  color:var(--ink);padding:7px 2px;overflow:hidden;min-width:0;
+}
+.totals .t .tname{color:var(--accent-dark);font-size:clamp(11px,3.2vw,12.5px);gap:2px}
+.totals .t .tname svg{color:var(--accent);width:13px;height:13px}
+.totals .t .pct{color:#7a6a52;font-size:11px;font-weight:600}
+.totals .t b,.home-content .totals .t b{
+  color:#5b3410;font-size:clamp(11px,3.7vw,15px);letter-spacing:-.2px;margin-top:2px;
+}
+.totals .t b.num-long,.home-content .totals .t b.num-long{font-size:clamp(10px,3.3vw,13.5px)}
+.totals .t b.num-xlong,.home-content .totals .t b.num-xlong{font-size:clamp(9.5px,2.9vw,12px)}
+/* داخل بطاقة الإجمالي الداكنة فقط: بلاطات شفافة بنص أبيض واضح */
+.grand .totals .t{
+  background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.38);color:#fff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.3);
+}
+.grand .totals .t .tname{color:#fff}
+.grand .totals .t .tname svg{color:#ffd9a8}
+.grand .totals .t .pct{color:rgba(255,240,220,.88)}
+.grand .totals .t b{color:#fff}
+
+/* الرئيسية: أحجام مضغوطة متناسقة، ثابتة بلا تمرير، وبلا تداخل */
+body.home-fixed .wrap{padding:10px 12px calc(88px + env(safe-area-inset-bottom))}
+#content.home-content{gap:clamp(5px,1dvh,9px)}
+.home-content .grand{padding:clamp(9px,1.4dvh,13px) 13px}
+.grand .amount,.home-content .grand .amount{font-size:clamp(27px,8.4vw,34px)}
+.home-content .totals{margin-top:clamp(6px,1.1dvh,10px)}
+.home-content .totals .t{padding:clamp(5px,.9dvh,7px) 2px}
+.home-content .home-head{align-items:center;overflow:hidden}
+.home-content .home-head h2{flex:none}
+.home-content .home-head p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px}
+@media (max-width:430px){.home-content .home-head p{display:none}}
+.home-content .stat-card{
+  padding:clamp(8px,1.3dvh,11px) 13px;overflow:hidden;justify-content:center;
+}
+.home-content .section-card .row{gap:8px}
+.home-content .sec-icon{width:clamp(32px,5.4dvh,40px);height:clamp(32px,5.4dvh,40px)}
+.home-content .sec-icon svg{width:clamp(17px,3dvh,21px);height:clamp(17px,3dvh,21px)}
+.home-content .sec-titles{min-width:0}
+.home-content .section-card .name{font-size:clamp(14.5px,2.3dvh,16.5px);white-space:nowrap}
+.home-content .sec-count{color:var(--muted);font-size:11px;font-weight:600;margin-inline-start:6px;white-space:nowrap}
+.home-content .section-card .sub{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.home-content .sec-sum{flex:none;min-width:0}
+.home-content .section-card .sum{font-size:clamp(15.5px,2.6dvh,19px);letter-spacing:-.2px;white-space:nowrap}
+.home-content .section-card .sum small{font-size:10.5px;white-space:nowrap}
+.home-content .bar{margin:clamp(4px,.9dvh,7px) 0 clamp(4px,.8dvh,6px)}
+/* تفصيل الأنواع الأربعة: شبكة متساوية، الاسم فوق الرقم، بلا التفاف ولا فيض */
+.home-content .breakdown{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;
+  font-size:11px;line-height:1.35;
+}
+.home-content .breakdown span{
+  display:flex;flex-direction:column;align-items:center;gap:0;
+  min-width:0;white-space:nowrap;overflow:hidden;
+}
+.home-content .breakdown b{font-size:clamp(10.5px,3.1vw,12.5px);letter-spacing:-.2px;color:var(--ink)}
+
+/* عناوين إجماليات الأقسام وأرقام الذرعات والمصاريف: تتسع دائماً */
+.sec-total-head h2{font-size:clamp(15px,4.4vw,17px);min-width:0}
+.measure-type-name{min-width:0}
+.measure-type-nums{min-width:0}
+.measure-type-cost b{font-size:clamp(12px,3.6vw,14px)}
+.expense .amt{font-size:clamp(12.5px,3.8vw,14px)}
+@media (max-height:620px){
+  .home-content .grand .amount{font-size:clamp(23px,7.4vw,27px)}
+  .home-content .section-card .name{font-size:14px}
+  .home-content .section-card .sum{font-size:15px}
+  .home-content .breakdown{font-size:10.5px}
+}
