@@ -610,3 +610,8 @@ body.home-fixed .wrap{padding:10px 12px calc(88px + env(safe-area-inset-bottom))
   .home-content .section-card .sum{font-size:15px}
   .home-content .breakdown{font-size:10.5px}
 }
+
+/* مؤشر التحديث الخلفي بعد الفتح الفوري: صغير خافت بجانب كبسولة الاتصال */
+.sync-refreshing{flex:none;display:inline-flex;align-items:center;gap:5px;color:#8a7a5f;font-size:11.5px;font-weight:700}
+.sync-refreshing::before{content:"";width:7px;height:7px;border-radius:50%;background:#c9a86a;animation:wifi-pulse 1s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.sync-refreshing::before{animation:none}}

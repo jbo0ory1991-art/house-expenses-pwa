@@ -16,6 +16,10 @@ import {
   applySpaceOps, applyMeasurementOps, applyTypePriceOps, coalesceMeasurementOps,
   mergeAppliedMeasurementOp, isMeasurementOp,
 } from './measurements.js';
+import {
+  snapshotKeys, clearSnapshotKeys, normalizeSnapshot, readStoredSession,
+  sessionOutcome, snapshotSignature,
+} from './snapshot.js';
 
 // مكتبة Supabase مضمّنة محلياً (vendor) حتى يفتح التطبيق دون اتصال.
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
@@ -91,6 +95,8 @@ let serverMeasurements = [];
 let typePrices = []; // الأسعار العامة الفعالة لكل نوع عمل (خادم + معلقة)
 let serverTypePrices = [];
 let spacesSeededOnServer = false;
+// تحديث خلفي بعد الفتح الفوري من النسخة المحلية: مؤشر صغير فقط، بلا حجب.
+let backgroundRefreshing = false;
 
 const $ = (sel) => document.querySelector(sel);
 const fmt = (n) => new Intl.NumberFormat('en-US').format(Math.round(Number(n) || 0));
@@ -304,7 +310,11 @@ async function verifyConnectivity({ force = false, syncAfter = true } = {}) {
       timeoutMs: 2500,
     });
     const changed = setConnectivity(reachable ? 'online' : 'offline');
-    if (reachable && syncAfter && user && (changed || pendingCount())) {
+    if (reachable && syncAfter && user && changed) {
+      // عودة الاتصال أثناء الجلسة: تحديث خلفي كامل بمؤشره الصغير.
+      retryDelay = 5000;
+      backgroundRefresh({ skipProbe: true });
+    } else if (reachable && syncAfter && user && pendingCount()) {
       retryDelay = 5000;
       syncQueue(false, { skipProbe: true });
     }
@@ -361,7 +371,7 @@ function renderSyncBar() {
     cls = 'off';
     off = true;
     text = 'غير متصل';
-  } else if (syncing) {
+  } else if (syncing && pending) {
     cls = 'busy';
     text = 'جارٍ المزامنة';
   } else if (pending && syncError) {
@@ -391,6 +401,8 @@ function renderSyncBar() {
       }).join('')}</span>` : ''}
     </span></span>` : '';
   bar.innerHTML = `<span class="sync-capsule">${wifiIcon(off)}<span class="sync-text">${esc(text)}</span></span>${
+    backgroundRefreshing ? '<span class="sync-refreshing" role="status">جارٍ التحديث</span>' : ''
+  }${
     pending ? `<span class="sync-pending">${pending} بانتظار المزامنة</span>` : ''
   }${
     pending && !syncing
@@ -484,52 +496,55 @@ async function enqueueLock(section, locked) {
   syncQueue();
 }
 
+// جلب كامل بالخلفية: كل الجداول بالتوازي، ولا تُستبدل النسخة المعروضة
+// إلا بعد نجاح الجلب كله، ثم تُحفظ النسخة الجديدة محلياً دفعة واحدة.
+// يعيد هل تغيّر المحتوى فعلاً حتى لا تُرسم الشاشة بلا سبب.
 async function refreshFromServer() {
-  const { data, error } = await supabase
-    .from('house_expenses')
-    .select('*')
-    .order('expense_date', { ascending: false })
-    .order('created_at', { ascending: false });
-  if (error) throw error;
-  serverExpenses = data || [];
-  await setMeta(`cache:${user.id}`, serverExpenses);
-  const { data: lockRows, error: lockError } = await supabase
-    .from('house_section_locks')
-    .select('section, locked');
-  if (lockError) throw lockError;
+  const before = snapshotSignature({
+    expenses: serverExpenses, locks: serverLocks, spaces: serverSpaces,
+    measurements: serverMeasurements, typePrices: serverTypePrices,
+  });
+  const [expensesRes, locksRes, spacesRes, measurementsRes, pricesRes, seedRes] =
+    await Promise.all([
+      supabase.from('house_expenses').select('*')
+        .order('expense_date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase.from('house_section_locks').select('section, locked'),
+      supabase.from('house_measurement_spaces').select('*')
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabase.from('house_measurements').select('*')
+        .order('created_at', { ascending: true }),
+      supabase.from('house_measurement_type_prices').select('work_type, unit_price'),
+      supabase.from('house_measurement_seed').select('user_id').limit(1),
+    ]);
+  for (const res of [expensesRes, locksRes, spacesRes, measurementsRes, pricesRes, seedRes]) {
+    if (res.error) throw res.error;
+  }
+  serverExpenses = expensesRes.data || [];
   serverLocks = {};
-  for (const row of lockRows || []) serverLocks[row.section] = Boolean(row.locked);
-  await setMeta(`locks:${user.id}`, serverLocks);
-  const { data: spaceRows, error: spaceError } = await supabase
-    .from('house_measurement_spaces')
-    .select('*')
-    .order('sort_order', { ascending: true })
-    .order('created_at', { ascending: true });
-  if (spaceError) throw spaceError;
-  serverSpaces = spaceRows || [];
-  await setMeta(`spaces:${user.id}`, serverSpaces);
-  const { data: measurementRows, error: measurementError } = await supabase
-    .from('house_measurements')
-    .select('*')
-    .order('created_at', { ascending: true });
-  if (measurementError) throw measurementError;
-  serverMeasurements = measurementRows || [];
-  await setMeta(`measurements:${user.id}`, serverMeasurements);
-  const { data: typePriceRows, error: typePriceError } = await supabase
-    .from('house_measurement_type_prices')
-    .select('work_type, unit_price');
-  if (typePriceError) throw typePriceError;
-  serverTypePrices = typePriceRows || [];
-  await setMeta(`typePrices:${user.id}`, serverTypePrices);
-  const { data: seedRows, error: seedError } = await supabase
-    .from('house_measurement_seed')
-    .select('user_id')
-    .limit(1);
-  if (seedError) throw seedError;
-  spacesSeededOnServer = Boolean(seedRows?.length);
-  if (spacesSeededOnServer) await setMeta(`spacesSeeded:${user.id}`, true);
+  for (const row of locksRes.data || []) serverLocks[row.section] = Boolean(row.locked);
+  serverSpaces = spacesRes.data || [];
+  serverMeasurements = measurementsRes.data || [];
+  serverTypePrices = pricesRes.data || [];
+  spacesSeededOnServer = Boolean(seedRes.data?.length);
+  const keys = snapshotKeys(user.id);
+  await Promise.all([
+    setMeta(keys.expenses, serverExpenses),
+    setMeta(keys.locks, serverLocks),
+    setMeta(keys.spaces, serverSpaces),
+    setMeta(keys.measurements, serverMeasurements),
+    setMeta(keys.typePrices, serverTypePrices),
+    setMeta(keys.savedAt, new Date().toISOString()),
+    ...(spacesSeededOnServer ? [setMeta(keys.spacesSeeded, true)] : []),
+  ]);
   rebuildAll();
   await maybeSeedSpaces();
+  const after = snapshotSignature({
+    expenses: serverExpenses, locks: serverLocks, spaces: serverSpaces,
+    measurements: serverMeasurements, typePrices: serverTypePrices,
+  });
+  return before !== after;
 }
 
 // بذر أماكن بيت هشام من خارطته مرة واحدة لحسابه فقط: علامة في قاعدة
@@ -768,10 +783,10 @@ async function syncQueueInner(manual = false, { skipProbe = false } = {}) {
   }
   if (!pendingCount()) {
     try {
-      await refreshFromServer();
+      const changed = await refreshFromServer();
       syncError = '';
       setConnectivity('online');
-      render();
+      if (changed) renderPreservingState();
     } catch (err) {
       markNetworkFailure(err);
     }
@@ -812,13 +827,13 @@ async function syncQueueInner(manual = false, { skipProbe = false } = {}) {
       retryDelay = 5000;
       rebuildAll();
       renderSyncBar();
-      render();
+      renderPreservingState();
     }
     if (!pendingCount()) {
-      await refreshFromServer();
+      const changed = await refreshFromServer();
       syncError = '';
       setConnectivity('online');
-      render();
+      if (changed) renderPreservingState();
       setStatus('تمت المزامنة، كل شيء مثبت في قاعدة البيانات');
     }
   } catch (err) {
@@ -850,6 +865,82 @@ async function syncQueue(manual = false, options = {}) {
     if (pendingCount() && isOnline() && !syncError) {
       setTimeout(() => syncQueue(false, { skipProbe: true }), 0);
     }
+  }
+}
+
+// إعادة رسم بعد تحديث خلفي دون قفز: موضع التمرير وحقل البحث وتركيزه
+// يبقون كما هم، والنوافذ المفتوحة لا تُلمس إلا تفاصيل العرض الجامد
+// التي يحدّثها render نفسه، ونماذج التحرير لا تُستبدل قيمها أبداً.
+function renderPreservingState() {
+  const scrollY = window.scrollY;
+  const active = document.activeElement;
+  const searchFocused = active?.id === 'search';
+  const caret = searchFocused ? active.selectionStart : null;
+  render();
+  window.scrollTo({ top: scrollY });
+  if (searchFocused) {
+    const s = $('#search');
+    if (s) {
+      s.focus();
+      try { s.setSelectionRange(caret, caret); } catch { /* بحث بلا تحديد */ }
+    }
+  }
+}
+
+// التحقق من الجلسة وتجديدها بالخلفية. الخادم وصل ولا جلسة صالحة يعني
+// جلسة منتهية نهائياً؛ لا وصول يعني إبقاء العرض المحلي دون اتصال.
+async function validateSessionInBackground(reachable) {
+  let sessionUserId = null;
+  try {
+    const { data } = await Promise.race([
+      supabase.auth.getSession(),
+      new Promise((resolve) => setTimeout(() => resolve({ data: { session: null }, timedOut: true }), 8000)),
+    ]);
+    sessionUserId = data?.session?.user?.id || null;
+    if (!sessionUserId && data?.timedOut) return 'unknown';
+  } catch (err) {
+    if (markNetworkFailure(err)) return 'unknown';
+    return sessionOutcome({ reachable, sessionUserId: null, expectedUserId: user?.id });
+  }
+  return sessionOutcome({ reachable, sessionUserId, expectedUserId: user?.id });
+}
+
+async function clearLocalSnapshot(uid) {
+  if (!uid) return;
+  await Promise.all(clearSnapshotKeys(uid).map((key) => setMeta(key, null)));
+}
+
+// التحديث الخلفي بعد الفتح الفوري وعند عودة الاتصال: تحقق اتصال فعلي،
+// تحقق جلسة وتجديدها، ثم مزامنة الطابور وجلب كامل، وكل ذلك بمؤشر
+// صغير بجانب كبسولة الاتصال وبلا حجب الشاشة أو لمس ما يحرره المستخدم.
+async function backgroundRefresh({ skipProbe = false } = {}) {
+  if (!user || backgroundRefreshing) return;
+  backgroundRefreshing = true;
+  renderSyncBar();
+  try {
+    const reachable = skipProbe
+      ? isOnline()
+      : await verifyConnectivity({ force: true, syncAfter: false });
+    if (!reachable) {
+      if (pendingCount()) {
+        setStatus('لا يوجد اتصال إنترنت حقيقي، عملياتك محفوظة على الجهاز وستُزامن تلقائياً');
+      }
+      return;
+    }
+    const outcome = await validateSessionInBackground(reachable);
+    if (outcome === 'dead') {
+      // جلسة منتهية نهائياً: لا تبقى بيانات معروضة بلا جلسة صالحة.
+      const uid = user?.id;
+      await supabase.auth.signOut().catch(() => {});
+      await clearLocalSnapshot(uid);
+      showLogin();
+      return;
+    }
+    if (outcome === 'valid') authenticated = true;
+    await syncQueue(false, { skipProbe: true });
+  } finally {
+    backgroundRefreshing = false;
+    renderSyncBar();
   }
 }
 
@@ -2114,28 +2205,47 @@ function exportPdf(title, list) {
   window.print();
 }
 
+// تحميل النسخة المحلية كلها بالتوازي من IndexedDB: المصاريف والأقسام
+// والذرعات وأماكنها وأسعارها وقفل الأقسام والطابور، لعرض فوري.
+async function loadLocalSnapshot(uid) {
+  const keys = snapshotKeys(uid);
+  const [loadedQueue, expensesMeta, locksMeta, spacesMeta, measurementsMeta, pricesMeta, seededMeta, savedAtMeta] =
+    await Promise.all([
+      loadQueue(),
+      getMeta(keys.expenses), getMeta(keys.locks), getMeta(keys.spaces),
+      getMeta(keys.measurements), getMeta(keys.typePrices),
+      getMeta(keys.spacesSeeded), getMeta(keys.savedAt),
+    ]);
+  queue = loadedQueue;
+  const snapshot = normalizeSnapshot({
+    expenses: expensesMeta, locks: locksMeta, spaces: spacesMeta,
+    measurements: measurementsMeta, typePrices: pricesMeta,
+    spacesSeeded: seededMeta, savedAt: savedAtMeta,
+  });
+  serverExpenses = snapshot.expenses;
+  serverLocks = snapshot.locks;
+  serverSpaces = snapshot.spaces;
+  serverMeasurements = snapshot.measurements;
+  serverTypePrices = snapshot.typePrices;
+  spacesSeededOnServer = snapshot.spacesSeeded;
+  return snapshot;
+}
+
+// الفتح الفوري: العرض من النسخة المحلية أولاً بلا انتظار شبكة، ثم
+// التحديث الكامل بالخلفية بمؤشره الصغير. التنقل بين الأقسام لحظي لأن
+// كل البيانات في الذاكرة من لحظة الفتح.
 async function showApp(sessionUser, isAuthenticated = true) {
   user = sessionUser;
   authenticated = isAuthenticated;
   $('#login-view').hidden = true;
   $('#main-view').hidden = false;
   try {
-    queue = await loadQueue();
-    serverExpenses = (await getMeta(`cache:${user.id}`)) || [];
-    serverLocks = (await getMeta(`locks:${user.id}`)) || {};
-    serverSpaces = (await getMeta(`spaces:${user.id}`)) || [];
-    serverMeasurements = (await getMeta(`measurements:${user.id}`)) || [];
-    serverTypePrices = (await getMeta(`typePrices:${user.id}`)) || [];
+    await loadLocalSnapshot(user.id);
     await setMeta('lastUserId', user.id);
     rebuildAll();
     render();
     setConnectivity(browserSaysOnline() ? 'checking' : 'offline');
-    const reachable = await verifyConnectivity({ force: true, syncAfter: false });
-    if (reachable) {
-      await syncQueue(false, { skipProbe: true });
-    } else if (pendingCount()) {
-      setStatus('لا يوجد اتصال إنترنت حقيقي، عملياتك محفوظة على الجهاز وستُزامن تلقائياً');
-    }
+    backgroundRefresh();
   } catch (err) {
     setStatus('تعذر تحميل المصاريف: ' + err.message, true);
     render();
@@ -2187,14 +2297,8 @@ $('#logout-btn').addEventListener('click', async () => {
   if (pendingCount() && !confirm(`عندك ${pendingCount()} عملية لم تُزامن بعد. ستبقى محفوظة على الجهاز ولن تُزامن إلا بعد تسجيل دخولك بنفس الحساب. تريد الخروج؟`)) return;
   const uid = user?.id;
   await supabase.auth.signOut().catch(() => {});
-  if (uid) {
-    await setMeta(`cache:${uid}`, null);
-    await setMeta(`locks:${uid}`, null);
-    await setMeta(`spaces:${uid}`, null);
-    await setMeta(`measurements:${uid}`, null);
-    await setMeta(`typePrices:${uid}`, null);
-    await setMeta('lastUserId', null);
-  }
+  // الخروج يمسح النسخة المحلية المعروضة حتى لا تظهر لحساب آخر.
+  await clearLocalSnapshot(uid);
   showLogin();
 });
 
@@ -2202,18 +2306,20 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
-let session = null;
-try {
-  ({ data: { session } } = await Promise.race([
-    supabase.auth.getSession(),
-    new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), 4000)),
-  ]));
-} catch { session = null; }
-if (session?.user) {
-  await showApp(session.user);
+// بدء التشغيل: جلسة مخزونة محلياً تعني فتحاً فورياً من النسخة المحلية
+// بلا انتظار تحقق أو تجديد جلسة، والتحديث كله بالخلفية. بلا جلسة
+// مخزونة لا تُعرض أي بيانات محلية، وتظهر شاشة تسجيل الدخول كما هي.
+const storedSession = readStoredSession(window.localStorage);
+if (storedSession) {
+  await showApp({ id: storedSession.userId, email: storedSession.email }, false);
 } else {
-  // فتح دون اتصال بعد تسجيل دخول سابق: آخر بيانات محفوظة والطابور على الجهاز.
-  const lastUserId = await getMeta('lastUserId').catch(() => null);
-  if (lastUserId) await showApp({ id: lastUserId }, false);
+  let session = null;
+  try {
+    ({ data: { session } } = await Promise.race([
+      supabase.auth.getSession(),
+      new Promise((resolve) => setTimeout(() => resolve({ data: { session: null } }), 2500)),
+    ]));
+  } catch { session = null; }
+  if (session?.user) await showApp(session.user);
   else showLogin();
 }
